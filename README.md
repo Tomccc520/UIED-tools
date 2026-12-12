@@ -54,6 +54,8 @@ UIED Tools 是面向设计师、开发者和 AI 使用者的免费在线工具�
 
 ## 开源协作
 
+- [3.0.7 性能实测、代码删减与不变量](docs/performance-and-invariants-3.0.7.md)
+- [历史修复与回归证据清单](docs/regression-properties-3.0.7.md)
 - [参与贡献](CONTRIBUTING.md)
 - [安全问题报告](SECURITY.md)
 - [社区行为准则](CODE_OF_CONDUCT.md)
@@ -307,7 +309,7 @@ const resetForm = () => {
 
 4. **添加SVG图标**（可选）
 
-如果使用SVG图标，将图标文件放入 `src/assets/icons/` 目录下，命名为 `newAITool.svg`。
+主站的 `ToolIcon.vue` 读取 `src/components/Tools/icons.ts` 中的 `toolIcons`。优先复用已有名称，新增图标时让注册键与 `logo.name` 一致。
 
 完成以上步骤后，刷新页面即可看到新添加的工具。
 
