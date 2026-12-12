@@ -820,16 +820,20 @@ func (aSrv settingAiModelService) mergeMattingProviderConfigsWithDefaults(raw []
 	return merged
 }
 
+// mattingDisplayText 只在读取空白或乱码文案时回退到对应渠道的默认值，保留带查询串的自定义说明。
+func mattingDisplayText(value, fallback string) string {
+	if value == "" || strings.Contains(value, "???") || strings.ContainsRune(value, '\uFFFD') {
+		return fallback
+	}
+	return value
+}
+
 // mergeSingleMattingProvider 函数说明：使用后台保存值覆盖抠图 Provider 默认模板。
 func (aSrv settingAiModelService) mergeSingleMattingProvider(defaultItem aiMattingProviderConfig, rawItem aiMattingProviderConfig) aiMattingProviderConfig {
 	merged := aSrv.normalizeSingleMattingProvider(rawItem)
 	merged.Provider = defaultItem.Provider
-	if merged.Label == "" {
-		merged.Label = defaultItem.Label
-	}
-	if merged.Description == "" {
-		merged.Description = defaultItem.Description
-	}
+	merged.Label = mattingDisplayText(merged.Label, defaultItem.Label)
+	merged.Description = mattingDisplayText(merged.Description, defaultItem.Description)
 	if merged.ApiURL == "" {
 		merged.ApiURL = defaultItem.ApiURL
 	}
@@ -868,12 +872,20 @@ func (aSrv settingAiModelService) mergeProviderConfigsWithDefaults(raw []aiProvi
 		if rawItem, ok := rawMap[defaultItem.Provider]; ok {
 			item = aSrv.mergeSingleProvider(defaultItem, rawItem)
 			delete(rawMap, defaultItem.Provider)
+		} else {
+			// 空模板不能覆盖已保存的默认选择。若没有指定默认项，统一规范化时会补齐。
+			item.IsDefault = false
 		}
 		merged = append(merged, item)
 	}
 
-	for _, rawItem := range rawMap {
-		merged = append(merged, aSrv.normalizeSingleProvider(rawItem))
+	// 自建渠道沿用配置中的先后顺序，避免展示与代理分别读库时选择不同的回退渠道。
+	for _, rawItem := range raw {
+		key := strings.TrimSpace(rawItem.Provider)
+		if item, ok := rawMap[key]; ok {
+			merged = append(merged, item)
+			delete(rawMap, key)
+		}
 	}
 
 	return aSrv.normalizeProviderConfigs(merged)
@@ -890,7 +902,7 @@ func (aSrv settingAiModelService) mergeSingleProvider(defaultItem aiProviderConf
 		BaseURL:      strings.TrimSpace(rawItem.BaseURL),
 		ApiKey:       strings.TrimSpace(rawItem.ApiKey),
 		DefaultModel: strings.TrimSpace(rawItem.DefaultModel),
-		Models:       aSrv.normalizeProviderModelOptions(rawItem.Models),
+		Models:       rawItem.Models,
 	}
 
 	if merged.Label == "" {
@@ -905,8 +917,6 @@ func (aSrv settingAiModelService) mergeSingleProvider(defaultItem aiProviderConf
 	if merged.DefaultModel == "" {
 		merged.DefaultModel = defaultItem.DefaultModel
 	}
-	merged.DefaultModel = aSrv.normalizeTextProviderModel(merged.Provider, merged.DefaultModel)
-
 	return merged
 }
 
@@ -1062,8 +1072,8 @@ func (aSrv settingAiModelService) normalizeSingleProvider(item aiProviderConfig)
 	item.Description = strings.TrimSpace(item.Description)
 	item.BaseURL = strings.TrimSpace(item.BaseURL)
 	item.ApiKey = strings.TrimSpace(item.ApiKey)
-	item.DefaultModel = strings.TrimSpace(item.DefaultModel)
-	item.Models = aSrv.normalizeProviderModelOptions(item.Models)
+	item.DefaultModel = aSrv.normalizeTextProviderModel(item.Provider, item.DefaultModel)
+	item.Models = aSrv.normalizeProviderModelOptions(item.Provider, item.Models)
 
 	if item.Label == "" {
 		item.Label = item.Provider
@@ -1071,7 +1081,7 @@ func (aSrv settingAiModelService) normalizeSingleProvider(item aiProviderConfig)
 	return item
 }
 
-// normalizeProviderModelReqs 函数说明：清洗管理端提交的模型列表并去除重复模型 ID。
+// normalizeProviderModelReqs 函数说明：复制后台提交的选项，待渠道确定后统一迁移 ID 并去重。
 func (aSrv settingAiModelService) normalizeProviderModelReqs(items []req.SettingAiProviderModelOptionReq) []aiProviderModelOption {
 	models := make([]aiProviderModelOption, 0, len(items))
 	for _, item := range items {
@@ -1082,15 +1092,15 @@ func (aSrv settingAiModelService) normalizeProviderModelReqs(items []req.Setting
 			MaxTokens: item.MaxTokens,
 		})
 	}
-	return aSrv.normalizeProviderModelOptions(models)
+	return models
 }
 
-// normalizeProviderModelOptions 函数说明：规范化 Provider 模型选项并按模型 ID 去重。
-func (aSrv settingAiModelService) normalizeProviderModelOptions(items []aiProviderModelOption) []aiProviderModelOption {
+// normalizeProviderModelOptions 只转换指定渠道的旧 ID，合并指向同一模型的别名时保留首项文案和配额。
+func (aSrv settingAiModelService) normalizeProviderModelOptions(provider string, items []aiProviderModelOption) []aiProviderModelOption {
 	models := make([]aiProviderModelOption, 0, len(items))
 	seen := make(map[string]struct{}, len(items))
 	for _, item := range items {
-		value := strings.TrimSpace(item.Value)
+		value := aSrv.normalizeTextProviderModel(provider, item.Value)
 		if value == "" {
 			continue
 		}
@@ -1201,25 +1211,17 @@ func (aSrv settingAiModelService) normalizeImageAbilityConfigs(items []aiImageAb
 	return normalized
 }
 
-// pickCurrentTextProvider 函数说明：选择当前展示用的文本 Provider，优先返回“已就绪默认项”，否则回退到首个启用项
+// pickCurrentTextProvider 展示与真实代理相同的渠道。全部未就绪时才返回启用项供前台提示配置状态。
 func (aSrv settingAiModelService) pickCurrentTextProvider(items []aiProviderConfig) *aiProviderConfig {
-	var fallback *aiProviderConfig
+	if current := aSrv.pickReadyTextProvider(items); current != nil {
+		return current
+	}
 	for i := range items {
-		item := &items[i]
-		if !item.Enabled {
-			continue
-		}
-		if fallback == nil {
-			fallback = item
-		}
-		if item.IsDefault && aSrv.isProviderReady(*item) {
-			return item
+		if items[i].Enabled {
+			return &items[i]
 		}
 	}
-	if fallback != nil && aSrv.isProviderReady(*fallback) {
-		return fallback
-	}
-	return fallback
+	return nil
 }
 
 // pickReadyTextProvider 函数说明：选择当前真正可用于发起代理请求的 Provider，优先默认项，失败时回退到其他已就绪 Provider
@@ -1227,7 +1229,7 @@ func (aSrv settingAiModelService) pickReadyTextProvider(items []aiProviderConfig
 	var fallback *aiProviderConfig
 	for i := range items {
 		item := &items[i]
-		if !item.Enabled || !aSrv.isProviderReady(*item) {
+		if !aSrv.isProviderReady(*item) {
 			continue
 		}
 		if fallback == nil {
@@ -1365,7 +1367,7 @@ func (aSrv settingAiModelService) toImageAbilityRespList(items []aiImageAbilityC
 func (aSrv settingAiModelService) getProviderModelOptions(item aiProviderConfig) []resp.SettingAiProviderModelOptionResp {
 	if len(item.Models) > 0 {
 		models := make([]resp.SettingAiProviderModelOptionResp, 0, len(item.Models))
-		for _, model := range aSrv.normalizeProviderModelOptions(item.Models) {
+		for _, model := range aSrv.normalizeProviderModelOptions(item.Provider, item.Models) {
 			models = append(models, resp.SettingAiProviderModelOptionResp{
 				Label:     model.Label,
 				Value:     model.Value,

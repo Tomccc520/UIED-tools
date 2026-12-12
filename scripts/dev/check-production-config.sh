@@ -216,8 +216,30 @@ check_ai_resume_config() {
 
   if [[ ! -f "${AI_RESUME_NGINX_FILE}" ]]; then
     mark_fail "AI 简历 Nginx 路由配置不存在: ${AI_RESUME_NGINX_FILE}"
-  elif grep -Fq "location ^~ /tools/ai-resume/" "${AI_RESUME_NGINX_FILE}" \
-    && grep -Fq "proxy_pass http://127.0.0.1:3002;" "${AI_RESUME_NGINX_FILE}"; then
+  # 只检查随项目分发的固定路径模板。注释、其他 location 和带末尾斜杠的地址均不能代替目标区块。
+  elif awk '
+    {
+      sub(/#.*/, "")
+      gsub(/[{};]/, " & ")
+      for (i = 1; i <= NF; i++) {
+        if ($i == "{") {
+          level++
+          target[level] = (directive == "location ^~ /tools/ai-resume/")
+          proxy[level] = 0
+        } else if ($i == ";") {
+          if (directive == "proxy_pass http://127.0.0.1:3002") proxy[level] = 1
+        } else if ($i == "}") {
+          if (target[level] && proxy[level]) found = 1
+          level--
+        } else {
+          directive = (directive == "" ? "" : directive " ") $i
+          continue
+        }
+        directive = ""
+      }
+    }
+    END { exit !(found && level == 0) }
+  ' "${AI_RESUME_NGINX_FILE}"; then
     mark_pass "AI 简历 Nginx 同域路径配置已存在"
   else
     mark_fail "AI 简历 Nginx 配置缺少 /tools/ai-resume/ 或 3002 反向代理"

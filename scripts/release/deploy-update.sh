@@ -185,7 +185,7 @@ load_database_connection() {
 # 函数说明：执行数据库备份，只有显式执行补丁时才会调用，避免普通代码发布增加数据库负担。
 backup_database() {
   local backup_file="$1"
-  load_database_connection
+  load_database_connection || return 1
   printf '导出数据库备份: %s\n' "${backup_file}"
   MYSQL_PWD="${DB_PASSWORD}" mysqldump \
     --single-transaction \
@@ -248,24 +248,54 @@ record_patch_status() {
     ON DUPLICATE KEY UPDATE sha1=VALUES(sha1), status='success', remark='baota_deploy', applied_at=VALUES(applied_at), update_time=VALUES(update_time);"
 }
 
-# 函数说明：从升级日志读取补丁状态和哈希，查询失败时按未执行处理并交给后续 SQL 报错兜底。
+# 函数说明：读取升级记录，成功的空结果表示未执行。查询出错时禁止猜测并重放补丁。
 get_patch_record() {
   local patch_key="$1"
-  database_query "SELECT CONCAT(COALESCE(status,''), '|', COALESCE(sha1,'')) FROM la_system_upgrade_log WHERE patch_key='$(escape_sql_value "${patch_key}")' LIMIT 1;" 2>/dev/null || true
+  database_query "SELECT CONCAT(COALESCE(status,''), '|', COALESCE(sha1,'')) FROM la_system_upgrade_log WHERE patch_key='$(escape_sql_value "${patch_key}")' LIMIT 1;"
 }
 
-# 函数说明：按补丁文件哈希执行数据库迁移，已成功且内容未变化的补丁直接跳过。
+# 函数说明：先隔离并校验本次运行包列出的全部增量文件，再执行备份和迁移。禁止扫描目录执行安装脚本。
 apply_database_patches() {
+  local manifest="$1" backup_dir="$2" patch_dir line previous=""
   local patch_file patch_name patch_key patch_sha1 patch_record
-
-  load_database_connection
-  ensure_upgrade_log_table
-  while IFS= read -r patch_file; do
-    [[ -n "${patch_file}" ]] || continue
-    patch_name="$(basename "${patch_file}")"
+  local pattern='^[0-9a-f]{64}  ([0-9]{8}_[a-z0-9_]+\.sql)$'
+  local LC_ALL=C
+  local patch_names=()
+  if [[ ! -f "${manifest}" || -L "${manifest}" || ! -r "${manifest}" ]]; then
+    printf '运行包缺少有效的数据库增量清单，未执行数据库变更。\n' >&2
+    return 1
+  fi
+  while IFS= read -r line || [[ -n "${line}" ]]; do
+    if [[ ! "${line}" =~ ${pattern} ]]; then
+      printf '增量补丁清单格式错误，未执行数据库变更。\n' >&2
+      return 1
+    fi
+    patch_name="${BASH_REMATCH[1]}"
+    patch_file="${SCRIPT_DIR}/${patch_name}"
+    if [[ ! "${previous}" < "${patch_name}" || "${patch_name}" == "20260825_refresh_siliconflow_models.sql" ||
+          ! -f "${patch_file}" || -L "${patch_file}" ]]; then
+      printf '增量补丁缺失、不可用或顺序错误: %s\n' "${patch_name}" >&2
+      return 1
+    fi
+    patch_names+=("${patch_name}")
+    previous="${patch_name}"
+  done < "${manifest}" || return 1
+  if (( ${#patch_names[@]} == 0 )); then
+    return 0
+  fi
+  # 备份期间原目录可能被再次解压。只执行已核对过的同一份副本。
+  patch_dir="$(mktemp -d "${backup_dir}/patches.XXXXXX")" || return 1
+  for patch_name in "${patch_names[@]}"; do
+    cp "${SCRIPT_DIR}/${patch_name}" "${patch_dir}/" || return 1
+  done
+  (cd "${patch_dir}" && sha256sum -c -) < "${manifest}" || return 1
+  backup_database "${backup_dir}/database.sql.gz" || return 1
+  ensure_upgrade_log_table || return 1
+  for patch_name in "${patch_names[@]}"; do
+    patch_file="${patch_dir}/${patch_name}"
     patch_key="patch:${patch_name}"
-    patch_sha1="$(sha1sum "${patch_file}" | awk '{print $1}')"
-    patch_record="$(get_patch_record "${patch_key}")"
+    patch_sha1="$(sha1sum < "${patch_file}" | awk '{print $1}')" || return 1
+    patch_record="$(get_patch_record "${patch_key}")" || return 1
     if [[ "${patch_record}" == "success|${patch_sha1}" ]]; then
       printf '跳过已成功补丁: %s\n' "${patch_name}"
       continue
@@ -280,9 +310,9 @@ apply_database_patches() {
       -u "${DB_USER}" \
       -h "${DB_HOST}" \
       -P "${DB_PORT}" \
-      "${DB_NAME}" < "${patch_file}"
-    record_patch_status "${patch_key}" "${patch_name}" "${patch_sha1}"
-  done < <(find "${SCRIPT_DIR}" -maxdepth 1 -type f -name '*.sql' | sort)
+      "${DB_NAME}" < "${patch_file}" || return 1
+    record_patch_status "${patch_key}" "${patch_name}" "${patch_sha1}" || return 1
+  done
 }
 
 # 函数说明：按固定配置重建 UIED-Tools API 容器，不会操作其他 Docker 项目。
@@ -411,8 +441,7 @@ main() {
 
   log_step '数据库变更策略'
   if [[ "${APPLY_DB_PATCHES}" == "1" ]]; then
-    backup_database "${backup_dir}/database.sql.gz"
-    apply_database_patches
+    apply_database_patches "${release_dir}/DATABASE-PATCHES.sha256" "${backup_dir}"
   else
     printf '默认代码发布模式：跳过数据库补丁。\n'
     printf '如需执行数据库迁移，请使用: bash deploy-update.sh --apply-db-patches\n'

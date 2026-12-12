@@ -7,7 +7,8 @@ set -euo pipefail
 # @author UIED技术团队
 # @createDate 2026-03-21
 
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
+source "${ROOT_DIR}/scripts/dev/workspace-process.sh"
 RUNTIME_DIR="${ROOT_DIR}/.runtime"
 LOG_DIR="${RUNTIME_DIR}/logs"
 PID_DIR="${RUNTIME_DIR}/pids"
@@ -90,32 +91,6 @@ get_listener_pid_by_port() {
   lsof -tiTCP:"${port}" -sTCP:LISTEN -Pn 2>/dev/null | head -n 1
 }
 
-# 函数说明：校验 PID 是否监听目标端口，避免 PID 复用导致误判
-pid_listens_on_port() {
-  local pid="$1"
-  local port="$2"
-  lsof -nP -a -p "${pid}" -iTCP:"${port}" -sTCP:LISTEN >/dev/null 2>&1
-}
-
-# 函数说明：判断目标 PID 是否属于当前项目目录，避免把无关进程当作本项目进程
-pid_belongs_to_workspace() {
-  local pid="$1"
-  local pid_cwd
-  local cmdline
-
-  pid_cwd="$(lsof -a -p "${pid}" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' | head -n 1)"
-  if [[ -n "${pid_cwd}" ]] && [[ "${pid_cwd}" == "${ROOT_DIR}"* ]]; then
-    return 0
-  fi
-
-  cmdline="$(ps -p "${pid}" -o command= 2>/dev/null || true)"
-  if [[ -n "${cmdline}" ]] && [[ "${cmdline}" == *"${ROOT_DIR}"* ]]; then
-    return 0
-  fi
-
-  return 1
-}
-
 # 函数说明：在给定起始端口基础上自动找到可用端口，避免冲突
 find_available_port() {
   local preferred="$1"
@@ -158,9 +133,9 @@ resolve_port_conflict() {
   if port_in_use "${current_port}"; then
     listener_pid="$(get_listener_pid_by_port "${current_port}")"
     # 函数说明：当端口被“当前项目旧进程”占用时自动修复 PID 文件，避免固定端口模式误报冲突
-    if [[ -n "${listener_pid}" ]] && pid_belongs_to_workspace "${listener_pid}"; then
+    if [[ -n "${listener_pid}" ]] && workspace_listener "${listener_pid}" "${current_port}"; then
       echo "${listener_pid}" > "${pid_file}"
-      log_info "${label} 检测到历史 PID 已失效，端口 ${current_port} 正由本项目进程占用 (pid=${listener_pid})，已自动修复。"
+      log_info "${label} 检测到历史 PID 已失效，端口 ${current_port} 正由本项目进程占用 (pid=${listener_pid})，已自动修复。" >&2
       echo "${current_port}"
       return
     fi
@@ -361,9 +336,9 @@ repair_garbled_seed_data() {
   fi
 
   # 函数说明：仅把连续多个问号或替代字符判定为乱码，避免正常 URL 查询参数中的单个 ? 被误报。
-  garbled_menu_count="$(compose_cmd exec -T -e MYSQL_PWD="${MYSQL_ROOT_PASSWORD}" mysql mysql --default-character-set=utf8mb4 -uroot -Nse "SELECT COUNT(*) FROM \`${DB_NAME}\`.la_system_auth_menu WHERE menu_name REGEXP '\\\\?{3,}' OR menu_name LIKE '%�%';" 2>/dev/null || echo "0")"
-  garbled_role_count="$(compose_cmd exec -T -e MYSQL_PWD="${MYSQL_ROOT_PASSWORD}" mysql mysql --default-character-set=utf8mb4 -uroot -Nse "SELECT COUNT(*) FROM \`${DB_NAME}\`.la_system_auth_role WHERE name REGEXP '\\\\?{3,}' OR remark REGEXP '\\\\?{3,}' OR name LIKE '%�%' OR remark LIKE '%�%';" 2>/dev/null || echo "0")"
-  garbled_config_count="$(compose_cmd exec -T -e MYSQL_PWD="${MYSQL_ROOT_PASSWORD}" mysql mysql --default-character-set=utf8mb4 -uroot -Nse "SELECT COUNT(*) FROM \`${DB_NAME}\`.la_system_config WHERE type='website' AND (value REGEXP '\\\\?{3,}' OR value LIKE '%�%');" 2>/dev/null || echo "0")"
+  garbled_menu_count="$(compose_cmd exec -T -e MYSQL_PWD="${MYSQL_ROOT_PASSWORD}" mysql mysql --default-character-set=utf8mb4 -uroot -Nse "SELECT COUNT(*) FROM \`${DB_NAME}\`.la_system_auth_menu WHERE LOCATE(0x3F3F3F, menu_name) OR LOCATE(0xEFBFBD, menu_name);" 2>/dev/null || echo "0")"
+  garbled_role_count="$(compose_cmd exec -T -e MYSQL_PWD="${MYSQL_ROOT_PASSWORD}" mysql mysql --default-character-set=utf8mb4 -uroot -Nse "SELECT COUNT(*) FROM \`${DB_NAME}\`.la_system_auth_role WHERE LOCATE(0x3F3F3F, name) OR LOCATE(0x3F3F3F, remark) OR LOCATE(0xEFBFBD, name) OR LOCATE(0xEFBFBD, remark);" 2>/dev/null || echo "0")"
+  garbled_config_count="$(compose_cmd exec -T -e MYSQL_PWD="${MYSQL_ROOT_PASSWORD}" mysql mysql --default-character-set=utf8mb4 -uroot -Nse "SELECT COUNT(*) FROM \`${DB_NAME}\`.la_system_config WHERE type='website' AND (LOCATE(0x3F3F3F, value) OR LOCATE(0xEFBFBD, value));" 2>/dev/null || echo "0")"
 
   if [[ "${garbled_menu_count}" -le 0 ]] && [[ "${garbled_role_count}" -le 0 ]] && [[ "${garbled_config_count}" -le 0 ]]; then
     return
@@ -387,8 +362,17 @@ sync_sidebar_menu_defaults_patch() {
     return
   fi
 
-  existing_count="$(compose_cmd exec -T -e MYSQL_PWD="${MYSQL_ROOT_PASSWORD}" mysql mysql -uroot -Nse "SELECT COUNT(*) FROM \`${DB_NAME}\`.la_system_config WHERE type='website' AND name IN ('toolsSidebarRecommend','toolsSidebarCategoryMenus','toolsSidebarMenuBlocks','toolsSidebarBottomLinks','toolsAiToolboxSidebarMenus');" 2>/dev/null || echo "0")"
-  garbled_count="$(compose_cmd exec -T -e MYSQL_PWD="${MYSQL_ROOT_PASSWORD}" mysql mysql -uroot -Nse "SELECT COUNT(*) FROM \`${DB_NAME}\`.la_system_config WHERE type='website' AND name IN ('toolsSidebarRecommend','toolsSidebarCategoryMenus','toolsSidebarMenuBlocks','toolsSidebarBottomLinks','toolsAiToolboxSidebarMenus') AND value LIKE '%?%';" 2>/dev/null || echo "0")"
+  # 同名历史记录不能掩盖其他缺失项。查询失败时不把整组当成缺失处理。
+  local counts
+  if ! counts="$(compose_cmd exec -T -e MYSQL_PWD="${MYSQL_ROOT_PASSWORD}" mysql mysql --default-character-set=utf8mb4 -uroot -Nse "SELECT COUNT(DISTINCT name), COUNT(IF(LOCATE(0x3F3F3F, value) OR LOCATE(0xEFBFBD, value), 1, NULL)) FROM \`${DB_NAME}\`.la_system_config WHERE type='website' AND name IN ('toolsSidebarRecommend','toolsSidebarCategoryMenus','toolsSidebarMenuBlocks','toolsSidebarBottomLinks','toolsAiToolboxSidebarMenus');" 2>/dev/null)"; then
+    log_info "无法确认侧栏菜单现状，已跳过默认值同步。"
+    return
+  fi
+  read -r existing_count garbled_count <<< "${counts}"
+  if [[ ! "${existing_count}" =~ ^[0-9]+$ || ! "${garbled_count}" =~ ^[0-9]+$ ]]; then
+    log_info "侧栏菜单检查未返回有效计数，已跳过默认值同步。"
+    return
+  fi
 
   if [[ "${existing_count}" -lt "${target_count}" ]]; then
     missing_count="$((target_count - existing_count))"
@@ -431,16 +415,18 @@ apply_system_config_longtext_patch() {
 # 默认仅补缺失/空值，不覆盖运营已维护的数据；如需强制覆盖可设置 FORCE_TOOLS_MENU_SYNC=1。
 sync_frontend_tool_menus() {
   local sync_script="${ROOT_DIR}/scripts/dev/sync-frontend-tool-menus-to-backend.mjs"
-  local tools_category_empty_count="0"
+  local needs_catalog
 
   if [[ ! -f "${sync_script}" ]]; then
     return
   fi
 
-  tools_category_empty_count="$(compose_cmd exec -T -e MYSQL_PWD="${MYSQL_ROOT_PASSWORD}" mysql mysql -uroot -Nse "SELECT COUNT(*) FROM \`${DB_NAME}\`.la_system_config WHERE \`type\`='website' AND \`name\`='toolsCategoryTree' AND (TRIM(IFNULL(\`value\`, '')) = '' OR TRIM(\`value\`) = '[]');" 2>/dev/null || echo "0")"
-
-  if [[ "${FORCE_TOOLS_MENU_SYNC:-0}" != "1" ]] && [[ "${tools_category_empty_count}" -le 0 ]]; then
-    return
+  if [[ "${FORCE_TOOLS_MENU_SYNC:-0}" != "1" ]]; then
+    # 与 Go 配置读取一致，以最大 id 的记录为准。不存在和已建空记录都要补齐，查询失败则不写入。
+    needs_catalog="$(compose_cmd exec -T -e MYSQL_PWD="${MYSQL_ROOT_PASSWORD}" mysql mysql --default-character-set=utf8mb4 -uroot -Nse "SELECT COALESCE((SELECT TRIM(IFNULL(\`value\`, '')) IN ('', '[]') FROM \`${DB_NAME}\`.la_system_config WHERE \`type\`='website' AND \`name\`='toolsCategoryTree' ORDER BY id DESC LIMIT 1),1);" 2>/dev/null || echo "0")"
+    if [[ "${needs_catalog}" != "1" ]]; then
+      return
+    fi
   fi
 
   log_info "检测到前端工具分类树未同步到后台，自动执行菜单与工具树同步..."
@@ -846,7 +832,6 @@ apply_matting_api_provider_patch() {
   local legacy_model_count="0"
   local legacy_menu_count="0"
   local provider_config_count="0"
-  local garbled_provider_config_count="0"
 
   if [[ ! -f "${patch_file}" ]]; then
     return
@@ -855,8 +840,7 @@ apply_matting_api_provider_patch() {
   legacy_model_count="$(compose_cmd exec -T -e MYSQL_PWD="${MYSQL_ROOT_PASSWORD}" mysql mysql -uroot -Nse "SELECT COUNT(*) FROM \`${DB_NAME}\`.la_system_config WHERE type='ai_model' AND name='matting_model_id' AND value LIKE 'iic/cv_unet_%';" 2>/dev/null || echo "0")"
   legacy_menu_count="$(compose_cmd exec -T -e MYSQL_PWD="${MYSQL_ROOT_PASSWORD}" mysql mysql -uroot -Nse "SELECT COUNT(*) FROM \`${DB_NAME}\`.la_system_auth_menu WHERE menu_type='C' AND paths='ai_model' AND menu_name='AI抠图模型';" 2>/dev/null || echo "0")"
   provider_config_count="$(compose_cmd exec -T -e MYSQL_PWD="${MYSQL_ROOT_PASSWORD}" mysql mysql -uroot -Nse "SELECT COUNT(*) FROM \`${DB_NAME}\`.la_system_config WHERE type='ai_model' AND name='matting_provider_configs';" 2>/dev/null || echo "0")"
-  garbled_provider_config_count="$(compose_cmd exec -T -e MYSQL_PWD="${MYSQL_ROOT_PASSWORD}" mysql mysql -uroot -Nse "SELECT COUNT(*) FROM \`${DB_NAME}\`.la_system_config WHERE type='ai_model' AND name='matting_provider_configs' AND value LIKE '%?%';" 2>/dev/null || echo "0")"
-  if [[ "${legacy_model_count}" -lt 1 ]] && [[ "${legacy_menu_count}" -lt 1 ]] && [[ "${provider_config_count}" -ge 1 ]] && [[ "${garbled_provider_config_count}" -lt 1 ]]; then
+  if [[ "${legacy_model_count}" -lt 1 ]] && [[ "${legacy_menu_count}" -lt 1 ]] && [[ "${provider_config_count}" -ge 1 ]]; then
     return
   fi
 
@@ -1409,54 +1393,20 @@ EOF
 
 # 函数说明：检测 PID 文件对应进程是否存活，可选校验端口监听，避免 PID 复用误判
 is_pid_running() {
-  local pid_file="$1"
-  local expected_port="${2:-}"
-  local pid=""
-  local listener_pid=""
-
-  if [[ ! -f "${pid_file}" ]]; then
-    return 1
+  local pid_file="$1" expected_port="${2:-}" pid listener_pid
+  [[ -f "$pid_file" ]] || return 1
+  pid="$(cat "$pid_file")"
+  if [[ -z "$expected_port" ]]; then
+    pid_belongs_to_workspace "$pid" && kill -0 "$pid" >/dev/null 2>&1
+    return
   fi
-
-  pid="$(cat "${pid_file}")"
-  if [[ -z "${pid}" ]]; then
-    return 1
+  if workspace_listener "$pid" "$expected_port"; then
+    return 0
   fi
-
-  # 函数说明：优先判断 PID 存活，后续会结合端口监听与监听 PID 自修复，兼容 npm/vite 子进程监听端口的场景
-  if ! kill -0 "${pid}" >/dev/null 2>&1; then
-    if [[ -z "${expected_port}" ]]; then
-      return 1
-    fi
-    if ! port_in_use "${expected_port}"; then
-      return 1
-    fi
-    listener_pid="$(get_listener_pid_by_port "${expected_port}")"
-    if [[ -n "${listener_pid}" ]] && pid_belongs_to_workspace "${listener_pid}"; then
-      echo "${listener_pid}" > "${pid_file}"
-      return 0
-    fi
-    return 1
-  fi
-
-  if [[ -n "${expected_port}" ]]; then
-    if ! port_in_use "${expected_port}"; then
-      return 1
-    fi
-    if pid_listens_on_port "${pid}" "${expected_port}"; then
-      return 0
-    fi
-
-    # 函数说明：当 PID 是启动壳进程而非真正监听进程时，自动绑定到端口监听 PID，避免“已启动却判定超时”
-    listener_pid="$(get_listener_pid_by_port "${expected_port}")"
-    if [[ -n "${listener_pid}" ]] && pid_belongs_to_workspace "${listener_pid}"; then
-      echo "${listener_pid}" > "${pid_file}"
-      return 0
-    fi
-    return 1
-  fi
-
-  return 0
+  # npm 或 go run 的子进程可能是真正的监听者，只允许绑定当前项目的监听进程。
+  listener_pid="$(get_listener_pid_by_port "$expected_port" || true)"
+  workspace_listener "$listener_pid" "$expected_port" || return 1
+  echo "$listener_pid" > "$pid_file"
 }
 
 # 函数说明：仅校验 PID 是否存活，不包含端口判断，供启动等待阶段使用
@@ -1467,9 +1417,7 @@ is_pid_alive() {
   fi
   local pid
   pid="$(cat "${pid_file}")"
-  if [[ -z "${pid}" ]]; then
-    return 1
-  fi
+  [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
   kill -0 "${pid}" >/dev/null 2>&1
 }
 
@@ -1552,7 +1500,7 @@ restart_process_if_sources_changed() {
 
   running_pid="$(cat "${pid_file}" 2>/dev/null || true)"
   log_info "${name} 检测到源码已更新（${latest_source_mtime} > ${pid_file_mtime}），自动重启服务..."
-  if [[ -n "${running_pid}" ]]; then
+  if workspace_listener "${running_pid}" "${expected_port}"; then
     kill "${running_pid}" >/dev/null 2>&1 || true
   fi
 

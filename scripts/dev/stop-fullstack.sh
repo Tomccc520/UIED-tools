@@ -7,7 +7,8 @@ set -euo pipefail
 # @author UIED技术团队
 # @createDate 2026-03-21
 
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
+source "${ROOT_DIR}/scripts/dev/workspace-process.sh"
 RUNTIME_DIR="${ROOT_DIR}/.runtime"
 PID_DIR="${RUNTIME_DIR}/pids"
 BACKEND_DIR="${ROOT_DIR}/backend"
@@ -44,16 +45,6 @@ read_port_from_env() {
   echo "${value:-${default_port}}"
 }
 
-# 函数说明：校验 PID 是否真实监听目标端口，避免 PID 复用误杀无关进程
-pid_listens_on_port() {
-  local pid="$1"
-  local port="$2"
-  if [[ -z "${port}" ]]; then
-    return 0
-  fi
-  lsof -nP -a -p "${pid}" -iTCP:"${port}" -sTCP:LISTEN >/dev/null 2>&1
-}
-
 # 函数说明：按端口兜底停止进程，解决 PID 文件丢失或过期导致无法停止的问题
 stop_process_by_port() {
   local name="$1"
@@ -70,7 +61,7 @@ stop_process_by_port() {
 
   local pid
   for pid in ${pids}; do
-    if kill -0 "${pid}" >/dev/null 2>&1; then
+    if workspace_listener "${pid}" "${expected_port}"; then
       log_info "停止 ${name} 端口占用进程 (pid=${pid}, port=${expected_port})"
       kill "${pid}" >/dev/null 2>&1 || true
     fi
@@ -89,19 +80,7 @@ stop_process_by_pid_file() {
 
   local pid
   pid="$(cat "${pid_file}")"
-  if [[ -z "${pid}" ]]; then
-    rm -f "${pid_file}"
-    stop_process_by_port "${name}" "${expected_port}"
-    return
-  fi
-
-  if kill -0 "${pid}" >/dev/null 2>&1; then
-    if [[ -n "${expected_port}" ]] && ! pid_listens_on_port "${pid}" "${expected_port}"; then
-      log_info "检测到 ${name} 旧 PID 无效 (pid=${pid})，改为按端口 ${expected_port} 兜底停止。"
-      rm -f "${pid_file}"
-      stop_process_by_port "${name}" "${expected_port}"
-      return
-    fi
+  if workspace_listener "${pid}" "${expected_port}"; then
     log_info "停止 ${name} (pid=${pid})"
     kill "${pid}" >/dev/null 2>&1 || true
   else

@@ -1,6 +1,6 @@
 -- 侧边栏菜单默认值同步补丁（与前端 Left.vue 默认数据保持一致）
 -- 执行库：uiedtool
--- 说明：同步推荐链接、分类菜单、菜单样式模块、底部链接、AI工具箱侧栏菜单
+-- 只补缺失项和当前字段的乱码，保留其他栏目、空列表和带查询参数的自定义链接。
 
 SET NAMES utf8mb4;
 START TRANSACTION;
@@ -13,53 +13,47 @@ SET @sidebar_bottom_links = '[{"name":"更新记录","link":"/changelog"},{"name
 SET @ai_toolbox_sidebar_menus = '[{"name":"AI精选工具","link":"#ai-highlight"},{"name":"AI分组总览","link":"#ai-groups"}]';
 
 INSERT INTO la_system_config (`type`, `name`, `value`, `create_time`, `update_time`)
-SELECT 'website', 'toolsSidebarRecommend', @sidebar_recommend, @now_ts, @now_ts
+SELECT 'website', 'toolsSidebarRecommend', @sidebar_recommend, @now_ts, @now_ts FROM DUAL
 WHERE NOT EXISTS (
     SELECT 1 FROM la_system_config WHERE `type` = 'website' AND `name` = 'toolsSidebarRecommend'
 );
 
 INSERT INTO la_system_config (`type`, `name`, `value`, `create_time`, `update_time`)
-SELECT 'website', 'toolsSidebarCategoryMenus', @sidebar_category_menus, @now_ts, @now_ts
+SELECT 'website', 'toolsSidebarCategoryMenus', @sidebar_category_menus, @now_ts, @now_ts FROM DUAL
 WHERE NOT EXISTS (
     SELECT 1 FROM la_system_config WHERE `type` = 'website' AND `name` = 'toolsSidebarCategoryMenus'
 );
 
 INSERT INTO la_system_config (`type`, `name`, `value`, `create_time`, `update_time`)
-SELECT 'website', 'toolsSidebarMenuBlocks', @sidebar_menu_blocks, @now_ts, @now_ts
+SELECT 'website', 'toolsSidebarMenuBlocks', @sidebar_menu_blocks, @now_ts, @now_ts FROM DUAL
 WHERE NOT EXISTS (
     SELECT 1 FROM la_system_config WHERE `type` = 'website' AND `name` = 'toolsSidebarMenuBlocks'
 );
 
 INSERT INTO la_system_config (`type`, `name`, `value`, `create_time`, `update_time`)
-SELECT 'website', 'toolsSidebarBottomLinks', @sidebar_bottom_links, @now_ts, @now_ts
+SELECT 'website', 'toolsSidebarBottomLinks', @sidebar_bottom_links, @now_ts, @now_ts FROM DUAL
 WHERE NOT EXISTS (
     SELECT 1 FROM la_system_config WHERE `type` = 'website' AND `name` = 'toolsSidebarBottomLinks'
 );
 
 INSERT INTO la_system_config (`type`, `name`, `value`, `create_time`, `update_time`)
-SELECT 'website', 'toolsAiToolboxSidebarMenus', @ai_toolbox_sidebar_menus, @now_ts, @now_ts
+SELECT 'website', 'toolsAiToolboxSidebarMenus', @ai_toolbox_sidebar_menus, @now_ts, @now_ts FROM DUAL
 WHERE NOT EXISTS (
     SELECT 1 FROM la_system_config WHERE `type` = 'website' AND `name` = 'toolsAiToolboxSidebarMenus'
 );
 
+-- 与启动检查一致，按字节判断连续三个半角问号或 Unicode 替代字符。
 UPDATE la_system_config
-SET `value` = @sidebar_recommend, `update_time` = @now_ts
-WHERE `type` = 'website' AND `name` = 'toolsSidebarRecommend';
-
-UPDATE la_system_config
-SET `value` = @sidebar_category_menus, `update_time` = @now_ts
-WHERE `type` = 'website' AND `name` = 'toolsSidebarCategoryMenus';
-
-UPDATE la_system_config
-SET `value` = @sidebar_menu_blocks, `update_time` = @now_ts
-WHERE `type` = 'website' AND `name` = 'toolsSidebarMenuBlocks';
-
-UPDATE la_system_config
-SET `value` = @sidebar_bottom_links, `update_time` = @now_ts
-WHERE `type` = 'website' AND `name` = 'toolsSidebarBottomLinks';
-
-UPDATE la_system_config
-SET `value` = @ai_toolbox_sidebar_menus, `update_time` = @now_ts
-WHERE `type` = 'website' AND `name` = 'toolsAiToolboxSidebarMenus';
+SET `value` = CASE `name`
+    WHEN 'toolsSidebarRecommend' THEN @sidebar_recommend
+    WHEN 'toolsSidebarCategoryMenus' THEN @sidebar_category_menus
+    WHEN 'toolsSidebarMenuBlocks' THEN @sidebar_menu_blocks
+    WHEN 'toolsSidebarBottomLinks' THEN @sidebar_bottom_links
+    WHEN 'toolsAiToolboxSidebarMenus' THEN @ai_toolbox_sidebar_menus
+    ELSE `value`
+END, `update_time` = @now_ts
+WHERE `type` = 'website'
+  AND `name` IN ('toolsSidebarRecommend', 'toolsSidebarCategoryMenus', 'toolsSidebarMenuBlocks', 'toolsSidebarBottomLinks', 'toolsAiToolboxSidebarMenus')
+  AND (LOCATE(0x3F3F3F, `value`) OR LOCATE(0xEFBFBD, `value`));
 
 COMMIT;

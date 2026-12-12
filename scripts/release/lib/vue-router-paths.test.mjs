@@ -43,6 +43,23 @@ test('生成的 sitemap 全部命中可索引页面，旧链接生成保留参�
     assert.deepEqual(urls.map((url) => url.pathname), expected)
     assert.ok(urls.every((url) => url.origin === 'https://uiedtool.com'))
     const allowlist = fs.readFileSync(allowlistPath, 'utf8')
+    // 每个静态入口和它的尾斜杠版本必须唯一且完全等价，未知路径不能混入白名单。
+    const blocks = [...allowlist.matchAll(/^location = (\S+) \{\n([^}]+)\}/gm)]
+    const rules = new Map(blocks.map(([, url, rule]) => [url, rule.trim()]))
+    assert.equal(rules.size, blocks.length)
+    assert.equal(rules.size, routeInfos.length * 2 - 1)
+    for (const { path, redirectTo } of routeInfos) {
+      const rule = rules.get(path)
+      assert.ok(rule, path)
+      if (path !== '/') assert.equal(rules.get(path + '/'), rule, path)
+      if (['/404', '/login', '/register'].includes(path)) {
+        assert.match(rule, /noindex, nofollow.*\s+return 404;/)
+      } else if (redirectTo) {
+        assert.equal(rule, 'return 301 ' + redirectTo + '$is_args$args;', path)
+      } else {
+        assert.equal(rule, 'try_files /_prerender' + (path === '/' ? '/index' : path) + '.html =404;', path)
+      }
+    }
     for (const info of routeInfos.filter((item) => item.redirectTo && item.redirectTo !== '/404')) {
       assert.ok(allowlist.includes(`location = ${info.path} {\n    return 301 ${info.redirectTo}$is_args$args;\n}`), info.path)
     }

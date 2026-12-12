@@ -25,17 +25,17 @@ BAOTA_BUNDLE_DIR="${STAGING_DIR}/${BAOTA_BUNDLE_NAME}"
 BAOTA_BUNDLE_PATH="${PRODUCTION_DIR}/${BAOTA_BUNDLE_NAME}.tar.gz"
 BACKEND_DIR="${ROOT_DIR}/backend/likeadmin-go"
 SERVER_DIR="${BACKEND_DIR}/server"
+# 增量包只携带可重复执行的补丁。旧模型全文替换会跨渠道改值，已由 Go 按渠道和模型 ID 兼容。
 RELEASE_PATCH_FILES=(
   "20260823_fix_site_brand.sql"
   "20260825_enable_self_use_mode.sql"
   "20260825_fix_changelog_tools_count.sql"
   "20260825_open_source_changelog.sql"
-  "20260825_refresh_siliconflow_models.sql"
-  "20260826_add_operation_advertising_menu_mysql56.sql"
   "20260826_add_ai_provider_models_permission_compatible.sql"
+  "20260826_add_operation_advertising_menu_mysql56.sql"
   "20260826_restore_uied_tools_brand.sql"
-  "20260828_merge_hot_tools_into_advertising.sql"
   "20260828_add_nine_patch_tool.sql"
+  "20260828_merge_hot_tools_into_advertising.sql"
 )
 
 # 函数说明：确认发布所需的前端和管理端产物已经完成生产构建。
@@ -161,7 +161,17 @@ clean_macos_metadata() {
   fi
 }
 
-# 函数说明：生成仅包含主站、管理端和 Go API 的宝塔运行包，不携带一次性 SQL、Nginx 和部署文档。
+# 函数说明：将增量补丁的有序名称和摘要绑定到当前运行包，空清单表示本次没有增量 SQL。
+write_database_patch_manifest() {
+  (
+    cd "${BACKEND_DIR}/sql/patches"
+    if (( ${#RELEASE_PATCH_FILES[@]} > 0 )); then
+      shasum -a 256 "${RELEASE_PATCH_FILES[@]}"
+    fi
+  ) > "${RUNTIME_DIR}/DATABASE-PATCHES.sha256"
+}
+
+# 函数说明：运行包包含主站、管理端、Go API、路由配置和增量补丁摘要，不携带 SQL 正文。
 create_runtime_archive() {
   rm -rf "${RUNTIME_DIR}"
   mkdir -p \
@@ -177,6 +187,7 @@ create_runtime_archive() {
   cp "${RELEASE_DIR}/server/.env.example" "${RUNTIME_DIR}/backend/"
   cp "${RELEASE_DIR}/nginx/uiedtool.com.fullstack.locations.conf" "${RUNTIME_DIR}/nginx/"
   cp "${RELEASE_DIR}/RELEASE-INFO.json" "${RUNTIME_DIR}/"
+  write_database_patch_manifest
 
   clean_macos_metadata "${RUNTIME_DIR}"
   rm -f "${RUNTIME_ARCHIVE_PATH}" "${RUNTIME_ARCHIVE_PATH}.sha256"
@@ -201,6 +212,10 @@ copy_release_database_patches() {
   local target_dir="$1"
   local patch_name
 
+  # macOS 自带的 Bash 3 在 set -u 下无法展开空数组，无补丁时无需复制。
+  if (( ${#RELEASE_PATCH_FILES[@]} == 0 )); then
+    return 0
+  fi
   for patch_name in "${RELEASE_PATCH_FILES[@]}"; do
     cp "${BACKEND_DIR}/sql/patches/${patch_name}" "${target_dir}/"
   done

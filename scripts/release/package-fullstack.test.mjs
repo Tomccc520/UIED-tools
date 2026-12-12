@@ -51,18 +51,31 @@ test('API 构建关闭嵌套仓库 VCS 标记，并保留 Linux amd64 无 CGO �
   assert.equal(fs.readFileSync(path.join(root, 'release/server/uiedtool-api'), 'utf8'), 'fixture-api-bytes')
 }))
 
-test('发布信息使用根仓完整提交和最终 API 字节，且被文件摘要清单覆盖', () => withFixture(({ root, execute }) => {
-  const result = execute('build_server_binary\nwrite_release_info\nwrite_release_manifest')
-  assert.equal(result.status, 0, result.stderr)
-  const infoBytes = fs.readFileSync(path.join(root, 'release/RELEASE-INFO.json'))
-  const info = JSON.parse(infoBytes)
-  assert.equal(info.sourceRevision, sourceRevision)
-  assert.equal(info.apiSha256, crypto.createHash('sha256').update('fixture-api-bytes').digest('hex'))
-  assert.equal(info.apiTarget, 'linux/amd64')
-  assert.equal(info.cgoEnabled, false)
-  const manifest = fs.readFileSync(path.join(root, 'release/RELEASE-MANIFEST.txt'), 'utf8')
-  assert.ok(manifest.includes(`源码提交: ${sourceRevision}`))
-  assert.ok(manifest.includes(`${crypto.createHash('sha256').update(infoBytes).digest('hex')}  ./RELEASE-INFO.json`))
+test('不同提交和二进制的发布信息、文件清单共同指向当前字节，不能沿用上个摘要', () => withFixture(({ root, execute }) => {
+  const build = execute('build_server_binary')
+  assert.equal(build.status, 0, build.stderr)
+  const dir = path.join(root, 'release')
+  const api = path.join(dir, 'server/uiedtool-api')
+  /** 在测试进程独立计算文件摘要，覆盖零字节、换行和非文本字节。 */
+  const digest = bytes => crypto.createHash('sha256').update(bytes).digest('hex')
+  const blocks = [fs.readFileSync(api), Buffer.from([0, 10, 255]), Buffer.alloc(4097, 0xac)]
+  for (const revision of [sourceRevision, sourceRevision.slice(0, 8) + 'f'.repeat(32)]) {
+    for (const bytes of blocks) {
+      fs.writeFileSync(api, bytes)
+      const result = execute(`SOURCE_COMMIT=${revision}\nwrite_release_info\nwrite_release_manifest`)
+      assert.equal(result.status, 0, result.stderr)
+      const infoBytes = fs.readFileSync(path.join(dir, 'RELEASE-INFO.json'))
+      const info = JSON.parse(infoBytes)
+      assert.equal(info.sourceRevision, revision)
+      assert.equal(info.apiSha256, digest(bytes))
+      assert.equal(info.apiTarget, 'linux/amd64')
+      assert.equal(info.cgoEnabled, false)
+      const manifest = fs.readFileSync(path.join(dir, 'RELEASE-MANIFEST.txt'), 'utf8').split('\n')
+      assert.ok(manifest.includes(`源码提交: ${revision}`))
+      const hashes = manifest.filter(line => /^[a-f0-9]{64}  /.test(line))
+      assert.deepEqual(hashes.sort(), [digest(infoBytes) + '  ./RELEASE-INFO.json', digest(bytes) + '  ./server/uiedtool-api'].sort())
+    }
+  }
 }))
 
 test('全栈发布拒绝主站或管理端的旧构建', () => withFixture(({ root, execute }) => {
@@ -82,12 +95,48 @@ test('全栈发布拒绝主站或管理端的旧构建', () => withFixture(({ ro
     fs.writeFileSync(path.join(root, name), value)
   }
   const check = 'ROOT_DIR="$UIEDTOOL_TEST_ROOT"; BACKEND_DIR="$ROOT_DIR/backend/likeadmin-go"; DEPLOY_DOC="$ROOT_DIR/deploy.md"; VERSION=3.0.7; require_build_artifacts'
-  assert.equal(execute(check).status, 0)
-  for (const file of ['dist/_prerender/manifest.json', 'backend/likeadmin-go/admin/dist/index.html']) {
-    fs.writeFileSync(path.join(root, file), paths[file].replace('3.0.7', '3.0.6'))
+  const versions = ['3.0.7', '3.0.6', '3.0.7-rc', '', '3.0.70']
+  const manifest = 'dist/_prerender/manifest.json'
+  const admin = 'backend/likeadmin-go/admin/dist/index.html'
+  for (const webVersion of versions) for (const adminVersion of versions) {
+    fs.writeFileSync(path.join(root, manifest), paths[manifest].replace('3.0.7', webVersion))
+    fs.writeFileSync(path.join(root, admin), paths[admin].replace('3.0.7', adminVersion))
     const result = execute(check)
-    assert.notEqual(result.status, 0)
-    assert.match(result.stderr, /构建版本不一致/)
-    fs.writeFileSync(path.join(root, file), paths[file])
+    const allowed = webVersion === '3.0.7' && adminVersion === '3.0.7'
+    assert.equal(result.status === 0, allowed, JSON.stringify({ webVersion, adminVersion, error: result.stderr }))
+    if (!allowed) assert.match(result.stderr, /构建版本不一致/)
+  }
+}))
+
+test('按发布清单的任意前缀重复复制补丁，目标集合与内容保持一致', () => withFixture(({ root, execute }) => {
+  const read = execute('printf "%s\\n" "${RELEASE_PATCH_FILES[@]}"')
+  assert.equal(read.status, 0, read.stderr)
+  const files = read.stdout.trim().split('\n')
+  assert.equal(new Set(files).size, files.length)
+  assert.deepEqual(files, [...files].sort(), '补丁顺序应与此前按文件名排序一致')
+  assert.ok(!files.includes('20260825_refresh_siliconflow_models.sql'), '禁止再次下发跨渠道替换补丁')
+  // 直接约束曾经漏发的补丁与后续兼容版本，避免从错误清单推导预期也跟着通过。
+  for (const required of ['20260826_add_ai_provider_models_permission_compatible.sql', '20260826_restore_uied_tools_brand.sql',
+    '20260828_merge_hot_tools_into_advertising.sql', '20260828_add_nine_patch_tool.sql']) {
+    assert.ok(files.includes(required), '公开发布清单缺少 ' + required)
+  }
+  for (const file of files) assert.match(file, /^\d{8}_[a-z0-9_]+\.sql$/i)
+  for (let size = 0; size <= files.length; size++) {
+    const target = path.join(root, 'patches-' + size)
+    fs.mkdirSync(target)
+    const subset = files.slice(0, size)
+    const command = 'RELEASE_PATCH_FILES=(' + subset.join(' ') + ')\n' +
+      'RUNTIME_DIR="$UIEDTOOL_TEST_ROOT/patches-' + size + '"\n' +
+      'for i in 1 2; do copy_release_database_patches "$RUNTIME_DIR"; write_database_patch_manifest; done'
+    const result = execute(command)
+    assert.equal(result.status, 0, result.stderr)
+    assert.deepEqual(fs.readdirSync(target).sort(), [...subset, 'DATABASE-PATCHES.sha256'].sort())
+    const expected = []
+    for (const name of subset) {
+      const source = path.resolve(import.meta.dirname, '../../backend/likeadmin-go/sql/patches', name)
+      assert.deepEqual(fs.readFileSync(path.join(target, name)), fs.readFileSync(source))
+      expected.push(crypto.createHash('sha256').update(fs.readFileSync(source)).digest('hex') + '  ' + name + '\n')
+    }
+    assert.equal(fs.readFileSync(path.join(target, 'DATABASE-PATCHES.sha256'), 'utf8'), expected.join(''))
   }
 }))

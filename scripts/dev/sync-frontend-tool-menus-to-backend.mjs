@@ -11,10 +11,13 @@ import process from 'node:process'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { build as viteBuild } from 'vite'
+import { buildConfigUpsertSql } from '../lib/config-upsert.mjs'
 import {
   buildToolConsumeRulesFromCategories,
   countCommercialPolicyTools,
-  enrichToolCategoriesWithCommercialPolicy
+  enrichToolCategoriesWithCommercialPolicy,
+  normalizeToolRouteMatchKey,
+  normalizeToolRoutePath
 } from '../lib/tool-commercial-policy.mjs'
 
 const CURRENT_FILE = fileURLToPath(import.meta.url)
@@ -980,39 +983,9 @@ const loadFrontendToolCategories = async () => {
   return categories
 }
 
-/**
- * 函数说明：标准化工具路径，统一去掉 query/hash 与末尾斜杠，便于按路由匹配高频工具预设。
- */
-const normalizeToolRouteMatchKey = (value) => {
-  const rawValue = String(value || '').trim().split('#')[0]
-  if (!rawValue) {
-    return ''
-  }
-  const [pathName, queryString = ''] = rawValue.split('?')
-  const normalizedPath = pathName === '/' ? '/' : pathName.replace(/\/+$/g, '')
-  if (!queryString) {
-    return normalizedPath
-  }
-  return `${normalizedPath}?${queryString}`
-}
-
 const FIRST_PHASE_TOOL_METADATA_PRESET_MAP = new Map(
   FIRST_PHASE_TOOL_METADATA_PRESETS.map((item) => [normalizeToolRouteMatchKey(item.matchUrl), item])
 )
-
-/**
- * 函数说明：标准化工具路径，统一去掉 query/hash 与末尾斜杠，便于其它逻辑按路由主路径处理。
- */
-const normalizeToolRoutePath = (value) => {
-  const rawPath = String(value || '').trim().split('?')[0].split('#')[0]
-  if (!rawPath) {
-    return ''
-  }
-  if (rawPath === '/') {
-    return '/'
-  }
-  return rawPath.replace(/\/+$/g, '')
-}
 
 /**
  * 函数说明：将第一阶段高频工具的主数据与策略字段注入分类树，先让后台有可审计的基础数据。
@@ -1077,40 +1050,6 @@ const countFirstPhaseStrategyTools = (categories) => {
       }, 0)
     )
   }, 0)
-}
-
-/**
- * 函数说明：将 JSON 文本转为 MySQL 可安全写入的十六进制 UTF-8 字符串。
- */
-const toMysqlUtf8Hex = (input) => Buffer.from(String(input), 'utf8').toString('hex')
-
-/**
- * 函数说明：生成单个配置项的 upsert SQL，默认只补缺失/空值/乱码，force 模式可直接覆盖。
- */
-const buildConfigUpsertSql = (configName, jsonValue, force = false, repairGarbled = false, configType = 'website') => {
-  const hexValue = toMysqlUtf8Hex(jsonValue)
-  const conditions = [
-    "TRIM(IFNULL(`value`, '')) = ''",
-    "TRIM(`value`) = '[]'"
-  ]
-
-  if (repairGarbled) {
-    conditions.push("`value` REGEXP '\\\\?{3,}'")
-    conditions.push("`value` LIKE '%�%'")
-  }
-
-  const updateCondition = force ? '1=1' : conditions.join(' OR ')
-
-  return [
-    `UPDATE la_system_config`,
-    `SET \`value\` = CONVERT(0x${hexValue} USING utf8mb4), \`update_time\` = @now_ts`,
-    `WHERE \`type\` = '${configType}' AND \`name\` = '${configName}' AND (${updateCondition});`,
-    `INSERT INTO la_system_config (\`type\`, \`name\`, \`value\`, \`create_time\`, \`update_time\`)`,
-    `SELECT '${configType}', '${configName}', CONVERT(0x${hexValue} USING utf8mb4), @now_ts, @now_ts`,
-    `WHERE NOT EXISTS (`,
-    `  SELECT 1 FROM la_system_config WHERE \`type\` = '${configType}' AND \`name\` = '${configName}'`,
-    `);`
-  ].join('\n')
 }
 
 /**
