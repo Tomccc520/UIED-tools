@@ -20,3 +20,9 @@ bin-release/
 # Project files, i.e. `.project`, `.actionScriptProperties` and `.flexProperties`
 # should NOT be excluded as they contain compiler settings and other important
 # information for Eclipse / Flash Builder.
+
+# 历史后台静态构建目录，当前发布读取 admin/dist，不忽略用户上传占位文件。
+/frontend/
+/public/admin/
+/public/assets/
+/public/index.html
