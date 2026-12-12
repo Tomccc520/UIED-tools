@@ -207,3 +207,39 @@ for (const type of ['users', 'journal']) {
         assert.equal(messages.length, 0)
     })
 }
+
+test('属性｜所有三次查询的响应顺序和成败组合，只有最后一次能确认列表、错误和忙碌状态', async () => {
+    const orders = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]]
+    for (const order of orders) for (let failures = 0; failures < 8; failures++) {
+        const pending = order.map(() => deferred())
+        let index = 0
+        const { getLists, pager } = usePaging({ fetchFun: () => pending[index++].promise })
+        const results = pending.map(() => getLists().then(() => 'done', () => 'error'))
+        let settled = false
+        for (const i of order) {
+            if (failures & (1 << i)) pending[i].reject(new Error('异常'))
+            else pending[i].resolve({ rows: [{ id: i }], total: i + 1 })
+            if (i === 2) settled = true
+            assert.equal(await results[i], i === 2 && (failures & 4) ? 'error' : 'done')
+            assert.equal(pager.loading, !settled)
+            assert.equal(Boolean(pager.error), settled && Boolean(failures & 4))
+            assert.equal(pager.count, settled && !(failures & 4) ? 3 : 0)
+            assert.deepEqual(pager.lists.map(row => row.id), settled && !(failures & 4) ? [2] : [])
+        }
+    }
+})
+
+test('属性｜删除末页后仅补查最后有效页，空表停在第一页，查询次数始终不超过两次', async () => {
+    for (const size of [1, 5, 15, 100]) for (let count = 0; count <= 2 * size + 1; count++) {
+        const requests = []
+        const page = Math.max(1, Math.ceil(count / size))
+        const paging = usePaging({ page: page + 1, size, fetchFun: async ({ pageNo }) => {
+            requests.push(pageNo)
+            return { count, lists: pageNo === page && count ? [{ id: count }] : [] }
+        } })
+        await paging.getLists()
+        assert.deepEqual(requests, count ? [page + 1, page] : [2])
+        assert.equal(paging.pager.page, page)
+        assert.equal(paging.pager.count, count)
+    }
+})

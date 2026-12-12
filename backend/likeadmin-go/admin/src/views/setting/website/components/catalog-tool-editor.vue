@@ -16,22 +16,23 @@
             <span class="catalog-editor__count" role="status">{{ filteredRows.length }} 个工具</span>
         </div>
         <a-alert v-if="parseError" type="error" :closable="false">{{ parseError }}，原始配置已保留。</a-alert>
-        <a-table v-else :data="filteredRows" row-key="key" :pagination="{ defaultPageSize: 15, simple: appStore.isMobile, showTotal: !appStore.isMobile, showPageSize: !appStore.isMobile }" :scroll="{ x: 820 }" size="small">
+        <a-table v-else :data="filteredRows" row-key="key" :pagination="{ defaultPageSize: 15, simple: appStore.isMobile, showTotal: !appStore.isMobile, showPageSize: !appStore.isMobile }" :scroll="appStore.isMobile ? undefined : { x: 820 }" size="small">
             <template #columns>
-                <a-table-column title="工具" :width="260">
+                <a-table-column key="tool" title="工具" :width="appStore.isMobile ? undefined : 260">
                     <template #cell="{ record }">
-                        <strong>{{ record.tool.title || '未命名工具' }}</strong>
+                        <strong class="catalog-editor__name">{{ record.tool.title || '未命名工具' }}</strong>
                         <div class="catalog-editor__desc" :title="record.tool.desc || record.tool.url">{{ record.tool.desc || record.tool.url }}</div>
+                        <div v-if="appStore.isMobile" class="catalog-editor__desc catalog-editor__details">{{ record.category }} / {{ record.group }} · {{ record.tool.status === 0 ? '已停用' : '已启用' }}</div>
                     </template>
                 </a-table-column>
-                <a-table-column title="分类" :width="160"><template #cell="{ record }">{{ record.category }}<div class="catalog-editor__desc">{{ record.group }}</div></template></a-table-column>
-                <a-table-column title="状态" :width="100"><template #cell="{ record }"><span class="catalog-editor__state" :class="{ 'is-disabled': record.tool.status === 0 }">{{ record.tool.status === 0 ? '已停用' : '已启用' }}</span></template></a-table-column>
-                <a-table-column title="搜索与问答信息" :width="160"><template #cell="{ record }"><span>{{ record.tool.seoTitle && record.tool.seoDescription ? 'SEO 已填写' : 'SEO 待完善' }}</span><div class="catalog-editor__desc">{{ record.tool.geoSummary ? 'GEO 已填写' : 'GEO 待完善' }}</div></template></a-table-column>
-                <a-table-column :key="appStore.isMobile ? 'mobile-actions' : 'desktop-actions'" title="操作" :width="120" :fixed="appStore.isMobile ? undefined : 'right'">
+                <a-table-column v-if="!appStore.isMobile" key="category" title="分类" :width="160"><template #cell="{ record }">{{ record.category }}<div class="catalog-editor__desc">{{ record.group }}</div></template></a-table-column>
+                <a-table-column v-if="!appStore.isMobile" key="state" title="状态" :width="100"><template #cell="{ record }"><span class="catalog-editor__state" :class="{ 'is-disabled': record.tool.status === 0 }">{{ record.tool.status === 0 ? '已停用' : '已启用' }}</span></template></a-table-column>
+                <a-table-column v-if="!appStore.isMobile" key="metadata" title="搜索与问答信息" :width="160"><template #cell="{ record }"><span>{{ record.tool.seoTitle && record.tool.seoDescription ? 'SEO 已填写' : 'SEO 待完善' }}</span><div class="catalog-editor__desc">{{ record.tool.geoSummary ? 'GEO 已填写' : 'GEO 待完善' }}</div></template></a-table-column>
+                <a-table-column :key="appStore.isMobile ? 'mobile-actions' : 'desktop-actions'" title="操作" :width="appStore.isMobile ? 76 : 120" :fixed="appStore.isMobile ? undefined : 'right'">
                     <template #cell="{ record }"><div class="catalog-editor__row-actions"><a-button v-perms="['setting:website:catalog:save']" type="text" :disabled="disabled || !canEdit" :aria-label="`编辑${record.tool.title}`" @click="openEditor(record)">编辑</a-button><a v-if="resolveCatalogPreviewHref(record.tool.url, previewBase)" :href="resolveCatalogPreviewHref(record.tool.url, previewBase)" target="_blank" rel="noopener noreferrer" :aria-label="`预览${record.tool.title}`">预览</a></div></template>
                 </a-table-column>
             </template>
-            <template #empty><a-empty description="没有匹配的工具，请调整关键词或分类" /></template>
+            <template #empty><a-empty :description="parsed.rows.length ? '没有匹配的工具，请调整关键词或分类' : '当前没有已配置的工具。可在批量与高级维护中同步内置目录。'" /></template>
         </a-table>
         <a-drawer :visible="Boolean(selected)" :width="'min(640px, 100vw)'" :title="selected ? `编辑工具 · ${selected.tool.title}` : '编辑工具'" :mask-closable="false" :esc-to-close="false" :on-before-cancel="beforeDrawerCancel">
             <a-alert v-if="editError" type="error" role="alert" class="catalog-editor__notice">{{ editError }}</a-alert>
@@ -215,7 +216,9 @@ onBeforeUnmount(() => { disposed = true; window.removeEventListener('beforeunloa
 .catalog-editor__search { flex: 1 1 260px; min-width: 0; max-width: 100%; }
 .catalog-editor__search :deep(.arco-input) { min-width: 0; }
 .catalog-editor__category { flex: 0 0 180px; min-width: 0; }
+.catalog-editor__name { overflow-wrap: anywhere; }
 .catalog-editor__desc { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; margin-top: 4px; line-height: 1.6; color: var(--color-text-3); font-size: 12px; white-space: normal; overflow-wrap: anywhere; }
+.catalog-editor__details { color: var(--color-text-2); }
 .catalog-editor__notice { margin-bottom: 16px; }
 .catalog-editor__location { color: var(--color-text-3); margin: 0 0 6px; }
 .catalog-editor__row-actions { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
@@ -235,6 +238,10 @@ onBeforeUnmount(() => { disposed = true; window.removeEventListener('beforeunloa
 .catalog-editor__batch p { max-width: 300px; margin: 4px 0 12px; }
 .catalog-editor__batch summary:focus-visible { outline: 2px solid rgb(var(--primary-6)); outline-offset: 2px; }
 .catalog-editor__count { white-space: nowrap; }
+@media (max-width: 900px) {
+    .catalog-editor__row-actions { flex-direction: column; align-items: flex-start; gap: 0; }
+    .catalog-editor__row-actions :is(button, a) { display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; }
+}
 @media (max-width: 600px) { .catalog-editor__identity { flex-direction: column; } .catalog-editor__footer-actions > :last-child { flex: 1 1 100%; } }
 @media (max-width: 600px) { .catalog-editor__search { flex-basis: 100%; width: 100%; } .catalog-editor__category { flex: 1; } }
 </style>

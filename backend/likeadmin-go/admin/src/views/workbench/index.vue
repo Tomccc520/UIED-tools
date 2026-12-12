@@ -9,51 +9,46 @@
 <template>
     <div class="container workbench-page">
         <header class="workbench-heading">
-            <div>
-                <h1>工作台</h1>
-                <p>{{ adminName }}，选择要处理的任务。</p>
-            </div>
-            <div class="heading-actions">
-                <a-button :loading="loading" data-admin-smoke="workbench-refresh" @click="getData">
-                    刷新数据
-                </a-button>
-            </div>
+            <h1>工作台</h1>
         </header>
 
-        <quick-operation-panel :groups="quickMenuGroups" />
-
-        <section class="data-section" aria-labelledby="workbench-data-title" :aria-busy="loading">
-            <div class="section-heading">
-                <h2 id="workbench-data-title">今日概况</h2>
-                <span v-if="lastUpdated">统计时间 {{ lastUpdated }}</span>
-            </div>
-            <div v-if="errorMessage" class="data-error" role="alert">
-                <div>
-                    <strong>{{ errorMessage }}</strong>
-                    <p v-if="hasLoaded">下方保留上次成功读取的数据，可能不是最新状态。</p>
+        <div class="workbench-primary" :class="{ 'workbench-primary--solo': !quickMenuGroups.length }">
+            <quick-operation-panel :groups="quickMenuGroups" />
+            <section class="data-section" aria-labelledby="workbench-data-title" :aria-busy="loading">
+                <div class="section-heading">
+                    <h2 id="workbench-data-title">今日概况</h2>
+                    <a-button
+                        v-if="!errorMessage"
+                        size="small"
+                        :loading="loading"
+                        data-admin-smoke="workbench-refresh"
+                        @click="getData"
+                    >刷新数据</a-button>
                 </div>
-                <a-button :loading="loading" data-admin-smoke="workbench-retry" @click="getData"
-                    >重试</a-button
-                >
-            </div>
-            <a-spin :loading="loading" tip="正在读取统计数据..." class="data-loading">
-                <div v-if="hasLoaded && (hasMetrics || hasVisitorData)" class="panel">
-                    <data-panel v-if="hasMetrics" :metric-items="todayCards" />
-                    <trend-panel :option="visitorOption" :has-data="hasVisitorData" />
-                    <p v-if="hasMetrics" class="metric-note">
-                        工具访问来自工具页访问统计；订单量包含已创建订单，销售额仅统计已支付订单。
+                <div v-if="errorMessage" class="data-error" role="alert">
+                    <div>
+                        <strong>{{ errorMessage }}</strong>
+                        <p v-if="hasLoaded">下方保留上次成功读取的数据，可能不是最新状态。</p>
+                    </div>
+                    <a-button size="small" data-admin-smoke="workbench-retry" @click="getData">重试</a-button>
+                </div>
+                <a-spin :loading="loading" tip="正在读取统计数据..." class="data-loading">
+                    <div v-if="hasLoaded && (hasMetrics || hasVisitorData)" class="metrics-summary">
+                        <data-panel v-if="hasMetrics" :metric-items="todayCards" />
+                        <trend-panel :option="visitorOption" :has-data="hasVisitorData" />
+                        <p v-if="lastUpdated" class="metric-note">统计时间 {{ lastUpdated }}</p>
+                    </div>
+                    <a-empty
+                        v-else-if="hasLoaded && !errorMessage"
+                        class="data-empty"
+                        description="暂无统计数据，站点产生访问或订单后将在这里显示。"
+                    />
+                    <p v-else-if="!errorMessage" class="loading-placeholder" role="status">
+                        正在读取统计数据...
                     </p>
-                </div>
-                <a-empty
-                    v-else-if="hasLoaded && !errorMessage"
-                    class="data-empty"
-                    description="暂无统计数据，站点产生访问或订单后将在这里显示。"
-                />
-                <p v-else-if="!errorMessage" class="loading-placeholder" role="status">
-                    正在读取统计数据...
-                </p>
-            </a-spin>
-        </section>
+                </a-spin>
+            </section>
+        </div>
 
         <div class="secondary-sections">
             <details
@@ -154,14 +149,6 @@ const releaseTodoList = reactive<ReleaseTodoItem[]>([
     { key: 'deploy', label: '部署后验证版本、接口与线上页面', done: false }
 ])
 const navigationItems = computed(() => flattenAdminNavigation(userStore.routes))
-const adminName = computed(() =>
-    String(
-        userStore.userInfo?.nickname ||
-            userStore.userInfo?.name ||
-            userStore.userInfo?.username ||
-            '管理员'
-    )
-)
 const versionText = computed(() => String(workbenchData.version.version || '').trim())
 const lastUpdated = computed(() => String(workbenchData.today.time || '').trim())
 
@@ -284,7 +271,7 @@ const environmentInfoList = computed(() => [
         value: String(workbenchData.version.based || '尚未读取')
     },
     { label: '统计时间', value: lastUpdated.value || '尚未读取' },
-    { label: '数据来源', value: '用户、订单及工具访问统计' }
+    { label: '数据来源', value: '工具页访问及用户统计。订单量包含已创建订单，销售额仅统计已支付订单。' }
 ])
 
 /**
@@ -378,8 +365,6 @@ onBeforeUnmount(() => {
     padding: 24px;
     box-sizing: border-box;
 }
-.workbench-heading,
-.heading-actions,
 .section-heading {
     display: flex;
     justify-content: space-between;
@@ -388,6 +373,15 @@ onBeforeUnmount(() => {
 }
 .workbench-heading {
     margin-bottom: 24px;
+}
+.workbench-primary {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 0.9fr);
+    align-items: start;
+    gap: 20px;
+}
+.workbench-primary--solo {
+    grid-template-columns: minmax(0, 1fr);
 }
 h1,
 h2,
@@ -399,33 +393,23 @@ h1 {
     font-size: 24px;
     line-height: 32px;
 }
-.workbench-heading p {
-    margin-top: 4px;
-    color: var(--color-text-3);
-}
-.heading-actions {
-    justify-content: flex-end;
-}
 .data-section {
-    margin-top: 24px;
+    padding: 20px;
+    background: var(--color-bg-2);
+    border: 1px solid var(--uied-admin-border);
+    border-radius: var(--uied-admin-radius);
+    min-width: 0;
 }
 .section-heading {
-    margin-bottom: 12px;
+    min-height: 28px;
+    margin-bottom: 16px;
 }
 h2 {
     font-size: 16px;
     color: var(--uied-admin-ink);
 }
-.section-heading > span {
-    color: var(--color-text-3);
-    font-size: 12px;
-}
-.panel,
-.data-empty {
-    background: var(--color-bg-2);
-    border: 1px solid var(--uied-admin-border);
-    border-radius: var(--uied-admin-radius);
-    overflow: hidden;
+.metrics-summary {
+    container-type: inline-size;
 }
 .data-empty {
     padding: 32px 16px;
@@ -439,7 +423,8 @@ h2 {
     color: var(--color-text-3);
 }
 .metric-note {
-    padding: 12px 20px 20px;
+    padding-top: 12px;
+    border-top: 1px solid var(--uied-admin-border);
     color: var(--color-text-3);
     font-size: 12px;
     line-height: 1.6;
@@ -464,6 +449,8 @@ h2 {
     margin-top: 24px;
     display: grid;
     gap: 12px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
 }
 .secondary-section {
     border: 1px solid var(--uied-admin-border);
@@ -491,22 +478,20 @@ h2 {
     outline: 2px solid var(--uied-admin-accent);
     outline-offset: -3px;
 }
+@media (max-width: 1160px) {
+    .workbench-primary {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}
 @media (max-width: 768px) {
     .container {
         padding: 16px;
     }
-    .workbench-heading {
-        align-items: flex-start;
-    }
-    .heading-actions {
-        flex-direction: column;
-        gap: 8px;
-        align-items: flex-end;
-    }
-    .section-heading {
-        align-items: flex-start;
-        flex-wrap: wrap;
-        gap: 4px;
+    .workbench-heading { margin-bottom: 16px; }
+    .workbench-primary { gap: 16px; }
+    .data-section { padding: 16px; }
+    .secondary-sections {
+        grid-template-columns: minmax(0, 1fr);
     }
     .secondary-section > summary {
         padding: 12px 16px;

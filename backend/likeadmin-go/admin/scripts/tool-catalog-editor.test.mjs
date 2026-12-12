@@ -42,3 +42,30 @@ test('非法层级、位置和不支持字段明确失败，不静默丢数据',
     assert.throws(() => updateCatalogEditorTool(fixture(), '0:0:0', baseline, { title: '' }), /名称/)
     assert.throws(() => updateCatalogEditorTool(fixture(), '0:0:1:0', baseline, {}), /位置/)
 })
+
+test('属性｜嵌套目录内重名、重地址的工具只改选中位置，旧快照不能覆盖新值', () => {
+    for (let n = 1; n <= 4; n++) {
+        const tree = Array.from({ length: n }, (_, c) => ({
+            title: '相同分类', extra: { c },
+            list: Array.from({ length: n }, (_, g) => ({
+                title: '相同分组', meta: { g },
+                list: Array.from({ length: n }, (_, i) => ({
+                    title: '相同名称', url: '/tools/duplicate', extra: [c, g, i], status: 0, consumePoints: 0
+                }))
+            }))
+        }))
+        const source = JSON.stringify(tree)
+        const rows = flattenCatalogEditorTree(source)
+        assert.equal(rows.length, n ** 3)
+        assert.equal(new Set(rows.map(row => row.key)).size, rows.length)
+        for (const row of rows) {
+            const [c, g, i] = row.tool.extra
+            const expected = JSON.parse(source)
+            expected[c].list[g].list[i].title = '编辑后'
+            const previous = JSON.stringify(row.tool)
+            const saved = updateCatalogEditorTool(source, row.key, previous, { title: '编辑后' })
+            assert.deepEqual(readCatalogEditorTree(saved), expected)
+            assert.throws(() => updateCatalogEditorTool(saved, row.key, previous, { title: '覆盖' }), /已发生变化/)
+        }
+    }
+})

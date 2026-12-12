@@ -253,14 +253,8 @@ const prepareFrontendLayoutUnsaved = async (page) => {
   })
   await waitForArcoIdle(page)
   await page.locator('.layout-tabs .arco-tabs-tab').filter({ hasText: /^每日学习$/ }).click({ timeout: actionTimeout })
-  await page.waitForFunction(
-    () => {
-      const bodyText = document.body?.innerText || ''
-      return bodyText.includes('首页内容') && bodyText.includes('文章栏目') && bodyText.includes('文章来源')
-    },
-    undefined,
-    { timeout: actionTimeout }
-  )
+  await page.locator('.config-edit-frame[data-state="ready"]').waitFor({ state: 'visible', timeout: actionTimeout })
+  await page.getByRole('textbox', { name: '栏目标题' }).waitFor({ state: 'visible', timeout: actionTimeout })
   const learningSwitch = page.locator('[data-admin-smoke="frontend-layout-learning-enabled"]').first()
   await learningSwitch.click({ timeout: actionTimeout })
   await page.waitForFunction(
@@ -477,6 +471,35 @@ const checkMarker = async (page, pageSpec, marker) => {
   }
 }
 
+// 配置页只有在草稿发生变化时才能保存，分别选取可逆、无网络副作用的文本字段。
+const draftFields = {
+  'sidebar-save-top': { input: '[data-admin-smoke="sidebar-brand-text"] input, input[data-admin-smoke="sidebar-brand-text"]' },
+  'website-header-save': { tab: '搜索推荐', input: 'input[aria-label="搜索服务方名称"]' },
+  'website-footer-save': { tab: '文案与版权', input: 'input[aria-label="页脚介绍文案"]' },
+  'website-seo-save': { input: '.seo-default-form input[placeholder*="页面标题"]' }
+}
+
+/** 验证保存入口从禁用到可用，撤销草稿后再次禁用。仅试点按钮，不提交改动。 */
+const checkDraftSave = async (page, pageSpec, marker) => {
+  const { input, tab } = draftFields[marker]
+  const ready = page.locator('.config-edit-frame[data-state="ready"]')
+  const button = page.locator(`[data-admin-smoke="${marker}"]`).first()
+  await ready.waitFor({ state: 'visible', timeout: actionTimeout })
+  if (!await button.isDisabled()) throw new Error(`${marker} 初始状态应禁止重复保存`)
+  if (tab) await page.locator('.config-edit-frame .arco-tabs-tab').getByText(tab, { exact: true }).first().click()
+  const field = page.locator(input).first()
+  const original = await field.inputValue()
+  try {
+    await field.fill(original === '临时草稿' ? '临时草稿二' : '临时草稿')
+    await page.locator('.config-edit-frame[data-state="dirty"]').waitFor({ state: 'visible', timeout: actionTimeout })
+    await checkMarker(page, pageSpec, marker)
+  } finally {
+    await field.fill(original)
+  }
+  await ready.waitFor({ state: 'visible', timeout: actionTimeout })
+  if (!await button.isDisabled()) throw new Error(`${marker} 还原草稿后应恢复禁用`)
+}
+
 /**
  * 函数说明：按完整路径判断是否为后台登录页，避免 login_commerce 等业务路由被误判。
  */
@@ -507,7 +530,8 @@ const checkPage = async (page, pageSpec) => {
   for (const checkGroup of resolveAdminP0VisualCheckGroups(pageSpec)) {
     await preparePageForCheck(page, checkGroup.prepare)
     for (const marker of checkGroup.markers) {
-      await checkMarker(page, pageSpec, marker)
+      if (Object.hasOwn(draftFields, marker)) await checkDraftSave(page, pageSpec, marker)
+      else await checkMarker(page, pageSpec, marker)
       if (safeMarkerSet.has(marker)) {
         checkedSafeMarkers.push(marker)
       }

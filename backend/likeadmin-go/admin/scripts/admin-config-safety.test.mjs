@@ -206,3 +206,53 @@ test('热榜保存只确认已发送的字段，保存期间新草稿继续提�
     assert.equal(calls.saves[1].pageTitle, '第二版')
     assert.equal(page.hasUnsavedChanges.value, false)
 })
+
+test('属性｜任意四条种子按键只追加一次，已有规则不变，首次出现的零值与停用状态保留，再同步幂等', () => {
+    const keys = ['', 'existing', 'first', 'second']
+    for (let code = 0; code < keys.length ** 4; code++) {
+        const seeds = Array.from({ length: 4 }, (_, i) => Object.freeze({
+            toolKey: keys[Math.floor(code / keys.length ** i) % keys.length],
+            name: '工具' + i, memberFree: i % 2, status: i % 2, consumePoints: i
+        }))
+        const existing = [Object.freeze({ toolKey: 'existing', status: 0, consumePoints: 42, sort: 5 })]
+        const result = buildAppendToolPolicyRules(seeds, existing)
+        const expected = [...new Set(['existing', ...seeds.map(row => row.toolKey).filter(Boolean)])]
+        assert.deepEqual(result.map(row => row.toolKey), expected, JSON.stringify(seeds))
+        assert.deepEqual(result[0], existing[0])
+        for (const row of result.slice(1)) {
+            const seed = seeds.find(item => item.toolKey === row.toolKey)
+            for (const field of ['name', 'consumePoints', 'memberFree', 'status']) assert.equal(row[field], seed[field])
+        }
+        assert.deepEqual(buildAppendToolPolicyRules(seeds, result), result)
+    }
+})
+
+test('属性｜保存成败、连续编辑和重复操作的所有组合都只确认送出的快照', async () => {
+    for (const fail of [false, true]) for (const edits of [0, 1, 3]) for (const repeated of [0, 1, 4]) {
+        const { page, io, calls } = createRankingPage()
+        await page.loadData()
+        const pending = deferred()
+        io.save = () => pending.promise
+        page.formData.pageTitle = '草稿0'
+        const first = page.handleSubmit()
+        for (let i = 1; i <= edits; i++) page.formData.pageTitle = '草稿' + i
+        for (let i = 0; i < repeated; i++) {
+            await page.handleSubmit()
+            await page.loadData()
+        }
+        if (fail) pending.reject(Error('模拟网络故障'))
+        else pending.resolve()
+        await first
+        assert.deepEqual(calls.saves.map(item => item.pageTitle), ['草稿0'])
+        assert.equal(calls.read, 1)
+        assert.equal(calls.success.length, fail ? 0 : 1)
+        assert.equal(page.hasUnsavedChanges.value, fail || edits > 0)
+        assert.equal(page.formData.pageTitle, '草稿' + edits)
+        if (fail || edits > 0) {
+            io.save = async () => {}
+            await page.handleSubmit()
+            assert.equal(calls.saves[1].pageTitle, '草稿' + edits)
+            assert.equal(page.hasUnsavedChanges.value, false)
+        }
+    }
+})

@@ -35,11 +35,14 @@
 }
 
 .nav-btn {
-    width: 36px !important;
     height: 36px !important;
     border-color: transparent !important;
     color: var(--uied-admin-muted) !important;
     transition: color 160ms ease, background-color 160ms ease, border-color 160ms ease;
+}
+
+.nav-btn:not(.nav-search-btn) {
+    width: 36px !important;
 }
 
 .nav-btn:hover,
@@ -161,11 +164,6 @@
 
     .right-side li {
         padding: 0 2px !important;
-    }
-
-    .right-side li:nth-child(1),
-    .right-side li:nth-child(3) {
-        display: none;
     }
 
     .website-frontend-layout .layout-page-header .arco-page-header-subtitle {

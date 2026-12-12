@@ -247,3 +247,51 @@ func TestWebsiteSaveRollsBackWholePatch(t *testing.T) {
 		})
 	}
 }
+
+// TestWebsiteSaveRejectsMalformedListsBeforeWrite 函数说明：非法结构化配置和其他有效字段一起提交时，整份原配置保持原样，且不会开始事务。
+func TestWebsiteSaveRejectsMalformedListsBeforeWrite(t *testing.T) {
+	tests := []struct {
+		name  string
+		patch req.SettingWebsiteReq
+	}{
+		{"bad catalog json", req.SettingWebsiteReq{ToolsCategoryTree: stringPointer(`[{"title":"设计"}`)}},
+		{"seo top-level object", req.SettingWebsiteReq{ToolsSeoPages: stringPointer(`{"path":"/tools/test"}`)}},
+		{"sidebar non-object entries", req.SettingWebsiteReq{ToolsSidebarMenuBlocks: stringPointer(`["分组"]`)}},
+		{"footer null entry", req.SettingWebsiteReq{ToolsFooterRecordLinks: stringPointer(`[{"name":"链接"},null]`)}},
+		{"banner null list", req.SettingWebsiteReq{ToolsBannerSlides: stringPointer("null")}},
+		{"invalid legacy nav value", req.SettingWebsiteReq{ToolsAiToolboxSidebarMenus: stringPointer("not-json")}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			original := map[string]string{"name": "原站点名", toolsCategoryTreeConfigName: `[{"title":"原分类"}]`}
+			db, store := newWebsitePatchTestDB(t, original)
+			test.patch.Name = stringPointer("不应一起保存的新名称")
+			err := (settingWebsiteService{db: db}).Save(test.patch)
+			if err == nil || store.begins != 0 || !websitePatchValuesEqual(store.values, original) {
+				t.Fatalf("无效列表未在事务前被拒绝: error=%v begins=%d values=%v", err, store.begins, store.values)
+			}
+		})
+	}
+}
+
+// TestWebsiteSaveAllowsClearsAndKeepsExtensions 函数说明：允许既有空白清除与空数组提交，继续保留扩展字段及未修改的历史原文。
+func TestWebsiteSaveAllowsClearsAndKeepsExtensions(t *testing.T) {
+	db, store := newWebsitePatchTestDB(t, map[string]string{
+		toolsSidebarMenuBlocksConfigName: "历史损坏值，仅修改其他字段时应保留",
+	})
+	links := `  [{"name":"工具","link":"/tools","extra":{"key":9007199254740993}}]  `
+	err := (settingWebsiteService{db: db}).Save(req.SettingWebsiteReq{
+		ToolsHeaderLinks:       stringPointer(links),
+		ToolsCategoryTree:      stringPointer("[]"),
+		ToolsFooterRecordLinks: stringPointer(" "),
+	})
+	want := map[string]string{
+		toolsSidebarMenuBlocksConfigName: "历史损坏值，仅修改其他字段时应保留",
+		toolsHeaderLinksConfigName:       links,
+		toolsCategoryTreeConfigName:      "[]",
+		toolsFooterRecordLinksConfigName: " ",
+	}
+	if err != nil || store.commits != 1 || !websitePatchValuesEqual(store.values, want) {
+		t.Fatalf("已有清除、扩展属性或历史原文兼容性发生变化: error=%v values=%v", err, store.values)
+	}
+}

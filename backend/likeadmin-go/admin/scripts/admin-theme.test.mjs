@@ -51,3 +51,16 @@ test('再次切换主题更新同一个样式节点，深色模式仍输出完�
     for (let level = 1; level <= 10; level++) assert.match(css, new RegExp(`--primary-${level}:`))
     assert.match(css, /body\[arco-theme=['"]dark['"]\]/)
 })
+
+test('属性｜反复切换明暗与各通道边界色，主题始终只有一个样式节点，主色和链接 RGB 一致且不覆盖状态色', () => {
+    const subject = createTheme()
+    for (const dark of [false, true]) for (const red of [0, 108, 255]) for (const green of [0, 84, 255]) for (const blue of [0, 128, 255]) {
+        const primary = '#' + [red, green, blue].map(n => n.toString(16).padStart(2, '0')).join('')
+        subject.setTheme({ primary, success: '#67c23a', danger: '#f56c6c' }, dark)
+        assert.equal(subject.styles.length, 1)
+        const css = subject.styles[0].innerHTML.replace(/\s/g, '')
+        for (const key of ['primary', 'link']) assert.ok(css.includes('--' + key + '-6:' + [red, green, blue].join(',') + ';'))
+        assert.ok(css.includes('--success-6:103,194,58;'))
+        assert.ok(css.includes('--danger-6:245,108,108;'))
+    }
+})

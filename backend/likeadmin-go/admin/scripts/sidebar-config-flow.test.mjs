@@ -55,7 +55,8 @@ const createPage = ({ perms = ['*'], initial = fixture() } = {}) => {
         'sidebarRecommendLinks', 'sidebarCategoryMenus', 'sidebarBottomLinks', 'aiToolboxSidebarMenus', 'sidebarMenuBlocksEditor',
         'fieldErrors', 'repairDrafts', 'rawArrayFields', 'applySidebarFieldRepair', 'restoreSidebarFieldRepair', 'activeSidebarSection', 'simpleMode',
         'addSidebarRecommendLink', 'addSidebarCategoryMenu', 'addSidebarBottomLink', 'addAiToolboxSidebarMenu', 'removeSidebarRecommendLink', 'moveLinkItem',
-        'formatSidebarMenuBlocksEditor', 'handleSidebarBrandLogoMaterialChange'
+        'formatSidebarMenuBlocksEditor', 'handleSidebarBrandLogoMaterialChange', 'runSidebarHealthCheck',
+        'getCategoryMenuId', 'toggleCategoryMenu', 'openCategoryMenuId'
     ])
     return { page, io, calls, hooks, listeners }
 }
@@ -80,6 +81,30 @@ test('可视化修改保留链接、分类及模块的未知字段和显式零�
     page.formatSidebarMenuBlocksEditor(); assert.equal(page.hasUnsavedChanges.value, false, '纯格式化不产生数据差异')
     const blocks = JSON.parse(page.sidebarMenuBlocksEditor.value)
     assert.equal(blocks[0].extra, 'keep'); assert.equal(blocks[0].items[0].custom, 9)
+})
+test('全页检查定位重复菜单，排序后仍编辑同一项，其他字段可单独保存', async () => {
+    const initial = fixture()
+    const [first] = JSON.parse(initial.toolsSidebarCategoryMenus)
+    initial.toolsSidebarCategoryMenus = JSON.stringify([first, { ...first, title: '第二项', key: ' files ' }])
+    const { page, calls } = createPage({ initial })
+    page.runSidebarHealthCheck()
+    assert.equal(calls.success.length, 0, '没有读取数据不能报告配置正常')
+    await page.getData()
+    const second = page.sidebarCategoryMenus.value[1]
+    page.runSidebarHealthCheck()
+    assert.equal(page.activeSidebarSection.value, 'categories')
+    assert.equal(page.openCategoryMenuId.value, page.getCategoryMenuId(second))
+    assert.equal(calls.success.length, 0)
+    assert.match(calls.errors[0], /第 2 个.*重复/)
+
+    page.moveLinkItem(page.sidebarCategoryMenus.value, 1, -1)
+    assert.equal(page.openCategoryMenuId.value, page.getCategoryMenuId(page.sidebarCategoryMenus.value[0]))
+    assert.equal(await page.handleSubmit(), false)
+    assert.equal(calls.saves.length, 0)
+    page.moveLinkItem(page.sidebarCategoryMenus.value, 0, 1)
+    page.formData.toolsSiteSlogan = '独立草稿'
+    assert.equal(await page.handleSubmit(), true)
+    assert.deepEqual(calls.saves, [{ toolsSiteSlogan: '独立草稿' }])
 })
 for (const bad of ['[bad', '{}', '[null]', 'null']) test(`损坏字段${bad}明确报错，保存其他字段不写成空数组`, async () => {
     const initial = fixture(); initial.toolsSidebarRecommend = bad

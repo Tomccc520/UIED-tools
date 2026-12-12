@@ -16,7 +16,7 @@
                 <div class="layout-page-actions">
                     <a-button size="small" data-admin-smoke="sidebar-reload" :disabled="isSubmitting || isLoadingData" @click="reloadSidebarData">重新加载</a-button>
                     <a-button size="small" data-admin-smoke="sidebar-preview" @click="openToolsPreview">预览已保存内容</a-button>
-                    <a-button size="small" data-admin-smoke="sidebar-health-check" @click="runSidebarHealthCheck">一键体检</a-button>
+                    <a-button size="small" data-admin-smoke="sidebar-health-check" :disabled="!hasLoadedData || isLoadingData || isSubmitting || confirmingArrayAction || Boolean(loadErrorMessage)" @click="runSidebarHealthCheck">检查配置</a-button>
                     <a-button data-admin-smoke="sidebar-mode-switch" :aria-expanded="!simpleMode" @click="simpleMode = !simpleMode">{{ simpleMode ? '高级菜单维护' : '收起高级维护' }}</a-button>
                 </div>
             </template>
@@ -145,58 +145,58 @@
             </div>
 
             <div v-show="activeSidebarSection === 'categories'" class="layout-group mt-5">
-                <fieldset class="sidebar-editable" :disabled="!canEdit || confirmingArrayAction || Boolean(fieldErrors.toolsSidebarCategoryMenus)" :inert="!canEdit || confirmingArrayAction || Boolean(fieldErrors.toolsSidebarCategoryMenus) ? '' : undefined">
                 <div class="group-head">
-                    <span>前端一级菜单</span>
+                    <h2>一级菜单 <span class="menu-count">{{ sidebarCategoryMenus.length }} 项</span></h2>
                     <div class="group-actions">
-                        <a-button type="text" @click="goIconLibrary">图标库</a-button>
-                        <a-button type="text" @click="addSidebarCategoryMenu">新增菜单</a-button>
+                        <a-button v-if="canEdit" @click="goIconLibrary">图标库</a-button>
+                        <a-button v-if="canEdit" type="primary" :disabled="!canEditCategoryMenus" @click="addSidebarCategoryMenu">新增菜单</a-button>
                     </div>
                 </div>
-                <div class="form-tips mb-2">
-                    控制前端左栏第一层菜单按钮。支持自定义图标 URL（建议
-                    SVG），如配置直达链接将优先跳转该链接。
-                </div>
+                <p class="menu-help">展开单项编辑。排列顺序与前台一致，直达链接优先于分类。</p>
                 <div v-if="!fieldErrors.toolsSidebarCategoryMenus && sidebarCategoryMenus.length === 0" class="form-tips">
-                    暂无自定义一级菜单，当前沿用主站默认分类。
+                    当前沿用主站默认分类。添加一级菜单后，可在此编辑和排序。
                 </div>
-                <div
-                    v-for="(item, index) in sidebarCategoryMenus"
-                    :key="`sidebar-category-${index}`"
-                    class="menu-row"
-                >
-                    <a-input v-model="item.key" :input-attrs="{ 'aria-label': `第${index + 1}个菜单的标识` }" placeholder="菜单标识，如：ai" />
-                    <a-input v-model="item.title" placeholder="菜单标题，如：AI工具箱" />
-                    <div class="menu-icon-editor">
-                        <material-picker
-                            v-model="item.icon"
-                            :limit="1"
-                            size="40px"
-                            file-size="90px"
-                        />
-                        <a-input v-model="item.icon" placeholder="图标 URL / 内联 SVG（可选）" />
-                    </div>
-                    <a-input v-model="item.cateTitle" placeholder="分类标题，如：AI工具箱" />
-                    <a-input
-                        v-model="item.link"
-                        placeholder="直达链接（可选），如：/tools/ai/toolbox"
-                    />
-                    <div class="row-actions">
-                        <a-button type="text" :disabled="index === 0" @click="moveLinkItem(sidebarCategoryMenus, index, -1)"
-                            >上移</a-button
-                        >
-                        <a-button type="text" :disabled="index === sidebarCategoryMenus.length - 1" @click="moveLinkItem(sidebarCategoryMenus, index, 1)"
-                            >下移</a-button
-                        >
-                        <a-button
-                            type="text"
-                            status="danger"
-                            @click="removeSidebarCategoryMenu(index)"
-                            >删除</a-button
-                        >
-                    </div>
-                </div>
-                </fieldset>
+                <ul v-else-if="!fieldErrors.toolsSidebarCategoryMenus" class="category-menu-list" role="list" aria-label="一级菜单列表">
+                    <li v-for="(item, index) in sidebarCategoryMenus" :key="getCategoryMenuId(item)" class="category-menu-item">
+                        <button type="button" class="category-menu-toggle" :disabled="confirmingArrayAction"
+                            :aria-expanded="openCategoryMenuId === getCategoryMenuId(item)"
+                            :aria-controls="`category-menu-panel-${getCategoryMenuId(item)}`"
+                            @click="toggleCategoryMenu(item)">
+                            <span class="category-menu-title">
+                                <strong>{{ item.title.trim() || '未命名菜单' }}</strong>
+                                <span v-if="item.key || item.link">{{ item.key || item.link }}</span>
+                            </span>
+                            <span class="category-menu-action">{{ openCategoryMenuId === getCategoryMenuId(item) ? '收起' : canEdit ? '编辑' : '查看' }}</span>
+                        </button>
+                        <div :id="`category-menu-panel-${getCategoryMenuId(item)}`">
+                            <a-form v-if="openCategoryMenuId === getCategoryMenuId(item)" layout="vertical" class="category-menu-fields">
+                                <a-form-item label="菜单标题" required>
+                                    <a-input v-model="item.title" :readonly="!canEditCategoryMenus" :input-attrs="{ 'aria-label': '菜单标题' }" placeholder="如：AI 工具箱" />
+                                </a-form-item>
+                                <a-form-item label="菜单标识" required>
+                                    <a-input v-model="item.key" :readonly="!canEditCategoryMenus" :input-attrs="{ 'aria-label': `第${index + 1}个菜单的标识`, id: `category-menu-key-${getCategoryMenuId(item)}` }" placeholder="如：ai" />
+                                </a-form-item>
+                                <a-form-item label="分类标题" required>
+                                    <a-input v-model="item.cateTitle" :readonly="!canEditCategoryMenus" :input-attrs="{ 'aria-label': '分类标题' }" placeholder="如：AI 工具箱" />
+                                </a-form-item>
+                                <a-form-item label="直达链接">
+                                    <a-input v-model="item.link" :readonly="!canEditCategoryMenus" :input-attrs="{ 'aria-label': '直达链接' }" placeholder="如：/tools/ai/toolbox" />
+                                </a-form-item>
+                                <a-form-item label="菜单图标" class="category-menu-icon">
+                                    <div class="menu-icon-editor">
+                                        <material-picker v-if="canEditCategoryMenus" :model-value="getCategoryMenuImageAddress(item.icon)" :limit="1" size="40px" file-size="90px" @update:model-value="updateCategoryMenuIcon(item, $event)" />
+                                        <a-input v-model="item.icon" :readonly="!canEditCategoryMenus" :input-attrs="{ 'aria-label': '菜单图标地址' }" placeholder="图标标识、图片地址或内联 SVG" />
+                                    </div>
+                                </a-form-item>
+                                <div v-if="canEdit" class="row-actions category-menu-actions">
+                                    <a-button type="text" :disabled="!canEditCategoryMenus || index === 0" @click="moveLinkItem(sidebarCategoryMenus, index, -1)">上移</a-button>
+                                    <a-button type="text" :disabled="!canEditCategoryMenus || index === sidebarCategoryMenus.length - 1" @click="moveLinkItem(sidebarCategoryMenus, index, 1)">下移</a-button>
+                                    <a-button type="text" status="danger" :disabled="!canEditCategoryMenus" @click="removeSidebarCategoryMenu(index)">删除</a-button>
+                                </div>
+                            </a-form>
+                        </div>
+                    </li>
+                </ul>
             </div>
 
             <div v-show="activeSidebarSection === 'bottom'" class="layout-group mt-5">
@@ -341,7 +341,7 @@
 </template>
 
 <script lang="ts" setup name="websiteSidebarSettings">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import AdminPageHeader from '@/components/page-header/index.vue'
 import ConfigEditFrame from '@/components/config-edit-frame/index.vue'
@@ -370,6 +370,9 @@ const router = useRouter()
 const canEdit = computed(() => userStore.perms.some(permission => permission === '*' || permission === 'setting:website:sidebar:save'))
 const simpleMode = ref(true)
 const activeSidebarSection = ref<SidebarSection>('brand')
+const openCategoryMenuId = ref<number | null>(null)
+const categoryMenuIds = new WeakMap<ToolsSidebarCategoryMenuItem, number>()
+let nextCategoryMenuId = 0
 const confirmingArrayAction = ref(false)
 const baselinePayload = ref<Record<string, string>>({})
 /** 创建本页展示默认值，未修改的缺省字段不会顺带提交。 */
@@ -421,6 +424,42 @@ const buildSidebarPayload = (): Record<string, string> => {
 /** 使用完整语义状态保护草稿，原文修复尚未应用时也属于未保存输入。 */
 const buildSidebarSnapshot = () => JSON.stringify(buildSidebarPayload())
 const { isLoadingData, hasLoadedData, loadErrorMessage, isSubmitting, lastSavedAt, submitError, hasUnsavedChanges, canOperate, loadConfiguration, reloadConfiguration, submitConfiguration } = useConfigEditor({ canEdit, snapshot: buildSidebarSnapshot, successText: '前台菜单已保存' })
+const canEditCategoryMenus = computed(() => canEditCollection('toolsSidebarCategoryMenus'))
+/** 为菜单对象分配仅用于界面的标识，编辑业务标识或排序后仍定位到同一条。 */
+const getCategoryMenuId = (item: ToolsSidebarCategoryMenuItem) => {
+    const id = categoryMenuIds.get(item)
+    if (id !== undefined) return id
+    nextCategoryMenuId += 1
+    categoryMenuIds.set(item, nextCategoryMenuId)
+    return nextCategoryMenuId
+}
+/** 切换展开项，关闭当前表单后由父页草稿保留已填内容。 */
+const toggleCategoryMenu = (item: ToolsSidebarCategoryMenuItem) => {
+    const id = getCategoryMenuId(item)
+    openCategoryMenuId.value = openCategoryMenuId.value === id ? null : id
+}
+/** 展开并聚焦新增或有问题的菜单，提交后无需手动翻找。 */
+const focusCategoryMenu = (item: ToolsSidebarCategoryMenuItem) => {
+    const id = getCategoryMenuId(item)
+    activeSidebarSection.value = 'categories'
+    openCategoryMenuId.value = id
+    if (typeof document !== 'undefined') void nextTick(() => {
+        if (activeSidebarSection.value === 'categories' && openCategoryMenuId.value === id) {
+            document.getElementById(`category-menu-key-${id}`)?.focus()
+        }
+    })
+}
+/** 只把可读取的图片地址交给素材选择器，图标标识和内联 SVG 保留在文本框中。 */
+const getCategoryMenuImageAddress = (icon: string) => {
+    const address = icon.trim()
+    return /^(?:\/|https?:\/\/|data:image\/)|^[^<>\s]+\.(?:avif|gif|ico|jpe?g|png|svg|webp)(?:[?#].*)?$/i.test(address) ? address : ''
+}
+/** 素材选择结果只回填到仍在编辑的有效条目，忽略迟到的选择事件。 */
+const updateCategoryMenuIcon = (item: ToolsSidebarCategoryMenuItem, value: string | string[]) => {
+    if (canEditCollection('toolsSidebarCategoryMenus') && openCategoryMenuId.value === getCategoryMenuId(item) && sidebarCategoryMenus.value.includes(item)) {
+        item.icon = Array.isArray(value) ? String(value[0] || '') : String(value || '')
+    }
+}
 /** 保留可加载的图片地址，内联 SVG 不作为 URL 交给素材选择器。 */
 const sidebarBrandLogoMaterialValue = computed(() => /<(?:svg|g)\b[\s\S]*<\/(?:svg|g)>/i.test(formData.toolsSidebarBrandLogo) ? '' : formData.toolsSidebarBrandLogo)
 /** 仅接受活动且可编辑页面的素材选择事件，迟到回调不能修改只读草稿。 */
@@ -468,6 +507,7 @@ const applySidebarWebsiteData = (data: WebsiteSettingPayload) => {
         ;(collectionModels[item.key].value as Record<string, unknown>[]) = next.items
     }
     sidebarMenuBlocksEditor.value = rawConfigText(data.toolsSidebarMenuBlocks)
+    openCategoryMenuId.value = null
     baselinePayload.value = buildSidebarPayload()
 }
 /** 读取当前页配置，失败保留已存在的草稿；公共编辑器管理读写互斥与基线。 */
@@ -479,7 +519,12 @@ const canEditCollection = (key: SidebarArrayKey) => canOperate() && !confirmingA
 /** 创建推荐链接草稿，不立即写入服务端。 */
 const addSidebarRecommendLink = () => { if (canEditCollection('toolsSidebarRecommend')) sidebarRecommendLinks.value.push({ name: '', link: '' }) }
 /** 创建分类菜单草稿，不修改其他菜单或扩展字段。 */
-const addSidebarCategoryMenu = () => { if (canEditCollection('toolsSidebarCategoryMenus')) sidebarCategoryMenus.value.push({ key: '', title: '', icon: '', cateTitle: '', link: '' }) }
+const addSidebarCategoryMenu = () => {
+    if (!canEditCollection('toolsSidebarCategoryMenus')) return
+    const menus = sidebarCategoryMenus.value
+    menus.push({ key: '', title: '', icon: '', cateTitle: '', link: '' })
+    focusCategoryMenu(menus[menus.length - 1])
+}
 /** 创建底部入口草稿。 */
 const addSidebarBottomLink = () => { if (canEditCollection('toolsSidebarBottomLinks')) sidebarBottomLinks.value.push({ name: '', link: '' }) }
 /** 创建 AI 工具箱独立左栏草稿。 */
@@ -534,25 +579,41 @@ const isValidLinkValue = (link: string, allowHash = true): boolean => { const va
 /** 保持已有品牌标识格式契约，允许图片地址和内联 SVG。 */
 const isValidSidebarBrandLogo = (value: string): boolean => !value.trim() || /^(?:\/|https?:\/\/|data:image\/|\s*<(?:svg|g)\b)/i.test(value) || /<(?:svg|g)\b[\s\S]*<\/(?:svg|g)>/i.test(value)
 /** 校验本次实际变化字段；历史坏配置不会阻断其他分组的正常保存。 */
-const validateBeforeSubmit = (showMessage = true, patch: Record<string, string> = buildSidebarPayload()): boolean => {
+const validateBeforeSubmit = (patch: Record<string, string>): boolean => {
     /** 定位相关分组并反馈错误，错误不会留在不可见标签或高级区。 */
-    const reject = (key: string, message: string) => { focusSidebarField(key); if (showMessage) feedback.msgError(message); return false }
+    const reject = (key: string, message: string) => { focusSidebarField(key); feedback.msgError(message); return false }
     if ('toolsSidebarBrandText' in patch && !formData.toolsSidebarBrandText.trim()) return reject('brand', '品牌主文案不能为空')
     if ('toolsSidebarRecommendTitle' in patch && !formData.toolsSidebarRecommendTitle.trim()) return reject('brand', '推荐分组标题不能为空')
     if ('toolsSidebarBrandLogo' in patch && !isValidSidebarBrandLogo(formData.toolsSidebarBrandLogo)) return reject('brand', '品牌标识需为图片地址或内联 SVG')
     for (const item of arrayDefinitions) {
         if (!(item.key in patch)) continue
         if (fieldErrors[item.key]) return reject(item.key, `${item.label}原文尚未修复，请先应用修复草稿或还原原文。`)
-        const list = collectionModels[item.key].value
         if (item.key === 'toolsSidebarCategoryMenus') {
-            if ((list as ToolsSidebarCategoryMenuItem[]).some(entry => !entry.key.trim() || !entry.title.trim() || !entry.cateTitle.trim() || (entry.link && !isValidLinkValue(entry.link, false)))) return reject(item.key, '一级菜单需填写标识、菜单标题和分类标题；直达链接需为站内或 HTTP(S) 地址。')
-        } else if ((list as ToolsLinkItem[]).some(entry => !entry.name.trim() || !isValidLinkValue(entry.link))) return reject(item.key, `${item.label}需同时填写名称和有效地址。`)
+            const menuKeys = new Set<string>()
+            for (const [index, entry] of sidebarCategoryMenus.value.entries()) {
+                const key = entry.key.trim()
+                if (!key || !entry.title.trim() || !entry.cateTitle.trim() || (entry.link.trim() && !isValidLinkValue(entry.link, false))) {
+                    focusCategoryMenu(entry)
+                    return reject(item.key, `第 ${index + 1} 个一级菜单需要标识、菜单标题和分类标题；直达链接需为站内或 HTTP(S) 地址。`)
+                }
+                if (menuKeys.has(key)) {
+                    focusCategoryMenu(entry)
+                    return reject(item.key, `第 ${index + 1} 个一级菜单的标识「${key}」重复，请填写不同的标识。`)
+                }
+                menuKeys.add(key)
+            }
+        } else if ((collectionModels[item.key].value as ToolsLinkItem[]).some(entry => !entry.name.trim() || !isValidLinkValue(entry.link))) {
+            return reject(item.key, `${item.label}需同时填写名称和有效地址。`)
+        }
     }
     if ('toolsSidebarMenuBlocks' in patch && sidebarMenuBlocksParseError.value) return reject('toolsSidebarMenuBlocks', sidebarMenuBlocksParseError.value)
     return true
 }
 /** 显式运行完整检查，不修改数据；读取未完成时不对展示默认值作成功结论。 */
-const runSidebarHealthCheck = () => { if (!hasLoadedData.value || isLoadingData.value || loadErrorMessage.value) return; if (validateBeforeSubmit(true)) feedback.msgSuccess('前台菜单检查通过') }
+const runSidebarHealthCheck = () => {
+    if (!hasLoadedData.value || isLoadingData.value || isSubmitting.value || confirmingArrayAction.value || loadErrorMessage.value) return
+    if (validateBeforeSubmit(buildSidebarPayload())) feedback.msgSuccess('前台菜单检查通过')
+}
 /** 预览已保存的主站内容，不把本地草稿误表示为线上效果。 */
 const openToolsPreview = () => { window.open(resolveToolsPreviewUrl(appStore.config), '_blank', 'noopener,noreferrer') }
 /** 跳转已有图标库，仍遵守当前账号授权菜单与路由守卫。 */
@@ -562,7 +623,7 @@ const handleSubmit = async (): Promise<boolean> => {
     if (!canOperate() || confirmingArrayAction.value || !hasUnsavedChanges.value) return false
     const payload = buildSidebarPayload()
     const patch = buildConfigFieldPatch(payload, baselinePayload.value) as Record<string, string>
-    if (!Object.keys(patch).length || !validateBeforeSubmit(true, patch)) return false
+    if (!Object.keys(patch).length || !validateBeforeSubmit(patch)) return false
     const snapshot = JSON.stringify(payload)
     return submitConfiguration(async () => { await setWebsite(patch); baselinePayload.value = payload }, snapshot)
 }
@@ -591,11 +652,7 @@ onMounted(() => { void getData() })
 .layout-page-actions {
     display: flex;
     align-items: center;
-    gap: 16px;
     flex-wrap: wrap;
-}
-
-.layout-page-actions {
     justify-content: flex-end;
     gap: 10px;
 }
@@ -671,21 +728,51 @@ onMounted(() => { void getData() })
     border-top: 1px solid var(--color-border-2);
 }
 
-.menu-row {
+.category-menu-list {
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 12px;
-    align-items: flex-start;
-    padding: 12px 0;
-    border-top: 1px solid var(--color-border-2);
+    gap: 8px;
+    padding: 0;
+    margin: 0;
+    list-style: none;
 }
 
-.menu-row > .menu-icon-editor,
-.menu-row > .row-actions { grid-column: 1 / -1; }
-.menu-row > * { min-width: 0; }
+.group-head h2 { margin: 0; color: var(--color-text-1); font-size: 16px; font-weight: 600; }
+.menu-count { margin-left: 6px; font-size: 12px; font-weight: 400; color: var(--color-text-3); }
+.menu-help { margin: 0 0 12px; font-size: 13px; line-height: 1.6; color: var(--color-text-3); }
+.category-menu-item { border: 1px solid var(--color-border-2); border-radius: var(--uied-admin-radius); min-width: 0; }
+.category-menu-toggle {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    width: 100%;
+    min-height: 48px;
+    padding: 10px 14px;
+    border: 0;
+    border-radius: inherit;
+    text-align: left;
+    background: transparent;
+    cursor: pointer;
+}
+.category-menu-toggle[aria-expanded='true'] { background: var(--uied-admin-accent-soft); }
+.category-menu-toggle:focus-visible { outline: 2px solid var(--uied-admin-accent); outline-offset: -2px; }
+.category-menu-toggle:disabled { cursor: default; opacity: .7; }
+.category-menu-title { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; min-width: 0; overflow-wrap: anywhere; }
+.category-menu-title strong { color: var(--color-text-1); font-size: 14px; }
+.category-menu-title span { color: var(--color-text-3); font-size: 12px; }
+.category-menu-action { flex-shrink: 0; color: var(--uied-admin-accent); font-size: 13px; }
+.category-menu-fields {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+    align-items: flex-start;
+    padding: 16px;
+}
 
-.link-row:first-of-type,
-.menu-row:first-of-type {
+.category-menu-fields :deep(.arco-form-item) { min-width: 0; margin-bottom: 0; }
+.category-menu-icon, .category-menu-actions { grid-column: 1 / -1; }
+
+.link-row:first-of-type {
     border-top: 0;
 }
 
@@ -724,7 +811,7 @@ onMounted(() => { void getData() })
 
 @media (max-width: 920px) {
     .link-row,
-    .menu-row {
+    .category-menu-fields {
         grid-template-columns: 1fr;
     }
 

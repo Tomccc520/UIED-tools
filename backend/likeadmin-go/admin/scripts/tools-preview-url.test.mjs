@@ -88,3 +88,39 @@ test('站点预览保留配置地址已有参数与锚点，只添加一个内�
     assert.equal(resolve({}), 'https://tools.example.com/?layout=wide&_uied_preview=1#home')
     assert.equal(resolve({}, '/tools/qrcode?text=hello&_uied_preview=1#result'), 'https://tools.example.com/tools/qrcode?text=hello&_uied_preview=1#result')
 })
+
+test('属性｜环境、域名、端口和子路径组合只对同源页面添加一个预览标记，重复预览结果稳定', async () => {
+    for (const local of ['localhost', '127.0.0.1', '[::1]', 'admin.example.org']) {
+        for (const port of [5180, 5181]) for (const development of [false, true]) {
+            const origin = 'http://' + local + ':' + port
+            const resolve = await loadResolver({ origin, development })
+            const fallback = development && port === 5180 && local !== 'admin.example.org'
+                ? 'http://' + local + ':5179' : origin
+            for (const key of ['webUrl', 'web_url', 'web']) {
+                for (const [raw, base] of [
+                    ['', fallback + '/'], ['/ui/', origin + '/ui/'],
+                    ['https://preview.example.org/root', 'https://preview.example.org/root/']
+                ]) {
+                    const settings = { [key]: raw }
+                    for (const path of [
+                        'tools/json?q=A%2BB&q=中文#x', '/tools/ai?next=/more?x=1#panel',
+                        '/?_uied_preview=0&mode=test&_uied_preview=2', 'https://elsewhere.invalid/page?q=1#top'
+                    ]) {
+                        const target = new URL(path, base)
+                        const actual = new URL(resolve(settings, path))
+                        const sameSite = target.origin === new URL(base).origin
+                        assert.equal(actual.origin, target.origin)
+                        assert.equal(actual.hash, target.hash)
+                        assert.equal(actual.pathname, target.pathname)
+                        assert.deepEqual(actual.searchParams.getAll('_uied_preview'), sameSite ? ['1'] : [])
+                        assert.equal(resolve(settings, actual.href), actual.href)
+                        if (!sameSite) assert.equal(actual.href, target.href)
+                        actual.searchParams.delete('_uied_preview')
+                        target.searchParams.delete('_uied_preview')
+                        assert.deepEqual([...actual.searchParams], [...target.searchParams])
+                    }
+                }
+            }
+        }
+    }
+})

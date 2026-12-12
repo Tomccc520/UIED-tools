@@ -49,7 +49,8 @@ let fixture = {
         { id: 'fixture-previous', version: '3.0.5', date: '2026-10-25', title: '样例：历史版本', features: [{ title: '问题修复', points: ['样例：历史记录保持不变'] }] }
     ]),
     toolsChangelogIntroText: '样例：更新记录介绍', toolsChangelogStatsText: '样例：版本摘要',
-    toolsChangelogHeaderLinks: '[]', toolsChangelogMetaLinks: '[]'
+    toolsChangelogHeaderLinks: '[]', toolsChangelogMetaLinks: '[]', toolsChangelogSplitTitle: '',
+    toolsChangelogSplitDesc: '', toolsChangelogSplitLink: '', toolsChangelogSplitLinkText: ''
 }
 const requests = []
 const saves = []
@@ -241,7 +242,10 @@ const captureResponsive = async (name, width) => {
     }), { name, width })
     layoutSamples.push(layoutSample)
     if (width <= 600) {
-        for (const label of layoutSample.formLabels) assert.equal(label.justifyContent, 'flex-start', `${name} 手机标签“${label.text}”应左对齐`)
+        for (const label of layoutSample.formLabels) {
+            assert.ok(['start', 'flex-start', 'flow-start'].includes(label.justifyContent) && ['left', 'start'].includes(label.textAlign),
+                `${name} 手机标签“${label.text}”应左对齐`)
+        }
     }
     const overflow = await page.evaluate(() => ({
         document: document.documentElement.scrollWidth - innerWidth,
@@ -272,7 +276,8 @@ const captureResponsive = async (name, width) => {
         assert.equal(await page.locator('.config-edit-frame__save').count(), 0, '工具列表无草稿时不应显示全局保存区')
         checks.push(`工具目录 ${width}px：无草稿时不出现全局保存条`)
     } else {
-        assert.equal(await saveButton.evaluate(element => getComputedStyle(element).backgroundColor), 'rgb(108, 84, 255)', `${name} 保存按钮须采用品牌紫`)
+        const expectedColor = await saveButton.isEnabled() ? 'rgb(108, 84, 255)' : 'rgb(226, 221, 255)'
+        assert.equal(await saveButton.evaluate(element => getComputedStyle(element).backgroundColor), expectedColor, `${name} 保存按钮应匹配可用状态和品牌色`)
         if (width <= 600) assert.ok(await saveButton.evaluate(element => element.getBoundingClientRect().height) >= 44, '手机保存操作至少44px高')
     }
     const file = path.join(outputDir, `${name}-${width}.png`)
@@ -329,13 +334,14 @@ try {
         await page.locator('[data-admin-smoke="tools-catalog-tool-save"]').click()
         await page.locator('.arco-drawer:visible').waitFor({ state: 'hidden' })
         await waitSaveState('saved')
-        await page.locator('.catalog-refresh-warning').waitFor()
+        const refreshWarning = page.locator('.arco-alert').filter({ hasText: '工具目录已保存，但配置缓存刷新失败' })
+        await refreshWarning.waitFor()
         assert.deepEqual(Object.keys(saves.at(-1)), ['toolsCategoryTree'])
         assert.equal(JSON.parse(fixture.toolsCategoryTree)[0].list[0].list[0].desc, '样例：失败后应保留的工具草稿')
         const savedCount = saves.length
         failRefresh = false
-        await page.locator('.catalog-refresh-warning').getByRole('button', { name: '重试刷新', exact: true }).click()
-        await page.locator('.catalog-refresh-warning').waitFor({ state: 'hidden' })
+        await refreshWarning.getByRole('button', { name: '重试刷新', exact: true }).click()
+        await refreshWarning.waitFor({ state: 'hidden' })
         assert.equal(saves.length, savedCount)
         checks.push('工具抽屉：失败保留草稿、重试成功关闭、PATCH 白名单、刷新失败不误报保存失败、刷新不重复写入')
         await page.getByRole('textbox', { name: '搜索工具', exact: true }).fill('')
@@ -356,7 +362,6 @@ try {
         await learningTitle.fill('样例：新的学习栏目')
         await waitSaveState('dirty')
         await contentTabs.filter({ hasText: /^更新记录$/ }).click()
-        await page.getByRole('textbox', { name: '更新记录页面介绍', exact: true }).waitFor({ state: 'visible' })
         const originalTimeline = JSON.parse(fixture.toolsChangelogTimeline)
         await page.getByRole('textbox', { name: '版本标题', exact: true }).fill('样例：可视化编辑后的版本')
         await page.getByRole('textbox', { name: '第1组更新内容', exact: true }).fill('样例：可视化第一条更新\n样例：可视化第二条更新')
@@ -392,7 +397,7 @@ try {
         checks.push('首页内容：唯一保存入口、仅提交修改字段、保留历史与扩展字段、保存后不重读、预览携带配置刷新标记')
         for (const width of [320, 375, 768, 1440]) await captureResponsive('homepage-content', width)
         await contentTabs.filter({ hasText: /^更新记录$/ }).click()
-        await page.getByRole('button', { name: '预览更新记录', exact: true }).click()
+        await page.getByRole('button', { name: '预览已保存的更新记录', exact: true }).click()
         previewUrl = new URL(await page.evaluate(() => window.__adminDesign.openedPreviews.at(-1)))
         assert.equal(previewUrl.pathname, '/changelog')
         assert.equal(previewUrl.searchParams.get('_uied_preview'), '1')
@@ -416,7 +421,30 @@ try {
         assert.equal(fixture.toolsSiteSlogan, '样例：菜单草稿')
         assert.equal(Object.hasOwn(saves.at(-1), 'toolsCategoryTree'), false)
         for (const label of ['推荐链接', '一级菜单', '底部入口', '品牌文案']) await page.locator('.sidebar-section-tabs').getByText(label, { exact: true }).click()
+        await page.locator('.sidebar-section-tabs').getByText('一级菜单', { exact: true }).click()
+        const categoryList = page.getByRole('list', { name: '一级菜单列表', exact: true })
+        const existingCategory = categoryList.getByRole('button', { name: /文件与媒体/ })
+        assert.equal(await existingCategory.getAttribute('aria-expanded'), 'false')
+        await existingCategory.press('Enter')
+        await categoryList.getByRole('textbox', { name: '菜单标题', exact: true }).waitFor()
+        assert.equal(await categoryList.getByText('素材失效').count(), 0, '合法图标标识不作为失效图片请求')
+        await page.getByRole('button', { name: '新增菜单', exact: true }).click()
+        const newMenuKey = categoryList.getByRole('textbox', { name: '第2个菜单的标识', exact: true })
+        const sidebarSaveCount = saves.length
+        await page.locator('[data-admin-smoke="sidebar-save-top"]').click()
+        await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === '第2个菜单的标识')
+        assert.equal(saves.length, sidebarSaveCount, '空菜单必须打开对应编辑区，不能提交')
+        await newMenuKey.fill('fixture-menu')
+        await categoryList.getByRole('textbox', { name: '菜单标题', exact: true }).fill('样例新菜单')
+        await categoryList.getByRole('textbox', { name: '分类标题', exact: true }).fill('样例分类')
+        await categoryList.getByRole('button', { name: '上移', exact: true }).click()
+        const firstCategory = categoryList.getByRole('listitem').first()
+        assert.equal(await firstCategory.getByRole('textbox', { name: '菜单标题', exact: true }).inputValue(), '样例新菜单')
+        await firstCategory.getByRole('button', { name: '删除', exact: true }).click()
+        await page.locator('.arco-modal').getByRole('button', { name: '确定', exact: true }).click()
+        await existingCategory.click()
         checks.push('侧栏任务分组与菜单：直接进入已授权页面、重载取消保留草稿、唯一保存、菜单分组可切换')
+        checks.push('一级菜单：键盘展开、空项校验聚焦、新增草稿、排序保留编辑项和确认删除')
         for (const width of [320, 375, 768, 1440]) await captureResponsive('sidebar-settings', width)
 
         failLoad = true

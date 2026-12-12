@@ -152,6 +152,10 @@ test('配置导入先完整验证，失败不改原稿，部分导入只覆盖�
     page.applyImport()
     assert.equal(page.formData.toolsHomepageLearningTitle, '原草稿')
     assert.notEqual(page.importError.value, '')
+    page.importSource.value = '{"toolsHomepageLearningTitle":"不能部分导入"},{"toolsChangelogStatsText":"不能忽略此项"}'
+    page.applyImport()
+    assert.equal(page.formData.toolsHomepageLearningTitle, '原草稿')
+    assert.match(page.importError.value, /只能导入一个/)
     page.importSource.value = JSON.stringify({ toolsChangelogStatsText: '新摘要', toolsSidebarBrandText: '不能越界' })
     page.applyImport()
     assert.equal(page.formData.toolsHomepageLearningTitle, '原草稿')

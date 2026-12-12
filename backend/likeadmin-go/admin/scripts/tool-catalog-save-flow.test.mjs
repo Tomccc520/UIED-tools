@@ -29,8 +29,8 @@ const execute = (source, bindings, exposed) => {
 const fixture = () => JSON.stringify([{ title: '图片', extraCategory: 7, list: [{ title: '处理', list: [{ title: '图片压缩', url: '/tools/image-compress', desc: '原简介', extension: { keep: true } }, { title: '格式转换', url: '/tools/image-to-webp', desc: '相邻工具' }] }] }])
 /** 创建真实工具管理页，仅替换网络、权限和浏览器生命周期。 */
 const createPage = (permissions = ['setting:website:catalog:save']) => {
-    const calls = { reads: 0, writes: [], refreshes: 0, errors: [], warnings: [], successes: [] }
-    const io = { read: async () => ({ toolsCategoryTree: fixture() }), save: async () => ({}), refresh: async () => {} }
+    const calls = { reads: 0, writes: [], seedWrites: [], refreshes: 0, errors: [], warnings: [], successes: [] }
+    const io = { read: async () => ({ toolsCategoryTree: fixture() }), save: async () => ({}), refresh: async () => {}, seed: async () => ({ categoryCount: 1, toolCount: 2, explicitToolKeyCount: 0, strategyFieldToolCount: 0 }) }
     const feedback = { msgSuccess: (text) => calls.successes.push(text), msgError: (text) => calls.errors.push(text), msgWarning: (text) => calls.warnings.push(text), confirm: async () => {} }
     const composable = (file, name) => execute(fs.readFileSync(new URL('../src/composables/' + file, import.meta.url), 'utf8'), { feedback }, [name])[name]
     const user = reactive({ perms: permissions })
@@ -42,9 +42,10 @@ const createPage = (permissions = ['setting:website:catalog:save']) => {
         useConfigLoad: composable('use-config-load.ts', 'useConfigLoad'),
         getWebsite: async () => { calls.reads++; return io.read() },
         setWebsite: async (patch) => { calls.writes.push({ ...patch }); return io.save(patch) },
+        syncWebsiteCatalogSeed: async (patch) => { calls.seedWrites.push({ ...patch }); return io.seed() },
         onMounted() {}, onBeforeUnmount() {}, onBeforeRouteLeave() {},
         window: { addEventListener() {}, removeEventListener() {} }
-    }, ['getData', 'handleSubmit', 'persistToolChanges', 'refreshCatalogConfig', 'toolsCategoryTreeEditor', 'hasUnsavedChanges', 'catalogRefreshWarning', 'submitError', 'canSaveCatalog', 'isSubmitting'])
+    }, ['getData', 'reloadCatalogData', 'handleSubmit', 'persistToolChanges', 'refreshCatalogConfig', 'syncFrontendToolCatalogSeed', 'toolsCategoryTreeEditor', 'hasUnsavedChanges', 'catalogLoadError', 'catalogRefreshWarning', 'submitError', 'canSaveCatalog', 'isSubmitting'])
     return { page, io, calls, user }
 }
 /** 创建真实抽屉脚本，捕获列表草稿事件并透传父页真实保存回调。 */
@@ -125,6 +126,35 @@ test('前端缓存读回失败仍认定写入成功，独立警告可重试且�
     assert.equal(page.catalogRefreshWarning.value, '')
     assert.equal(page.toolsCategoryTreeEditor.value, baseline)
     assert.equal(calls.writes.length, 1)
+})
+
+test('内置目录同步写入成功后独立报告列表和缓存读取失败，重载只读不重复写入', async () => {
+    const { page, io, calls } = createPage()
+    await page.getData()
+    const oldSource = page.toolsCategoryTreeEditor.value
+    io.read = async () => { throw Error('模拟目录回读失败') }
+    io.refresh = async () => { throw Error('模拟缓存刷新失败') }
+
+    await page.syncFrontendToolCatalogSeed()
+
+    assert.equal(calls.seedWrites.length, 1)
+    assert.equal(calls.reads, 2, '缓存失败不能阻止目录回读')
+    assert.equal(calls.refreshes, 1)
+    assert.equal(page.toolsCategoryTreeEditor.value, oldSource)
+    assert.equal(page.submitError.value, '')
+    assert.match(calls.successes[0], /批量同步完成/)
+    assert.match(page.catalogLoadError.value, /已同步.*重新加载/)
+    assert.match(page.catalogRefreshWarning.value, /刷新失败/)
+    await page.syncFrontendToolCatalogSeed()
+    assert.equal(calls.seedWrites.length, 1, '读取未恢复时禁止重复写入')
+
+    const newSource = editFirstTitle(oldSource, '已经同步的新工具')
+    io.read = async () => ({ toolsCategoryTree: newSource })
+    await page.reloadCatalogData()
+    assert.equal(page.toolsCategoryTreeEditor.value, newSource)
+    assert.equal(page.catalogLoadError.value, '')
+    assert.equal(page.hasUnsavedChanges.value, false)
+    assert.equal(calls.seedWrites.length, 1)
 })
 
 test('已有其它目录草稿时直存被阻止，应用到列表后才可明确统一保存', async () => {

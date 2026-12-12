@@ -119,9 +119,12 @@ try {
     assert.equal(await page.locator('.release-checklist input:checked').count(), 4)
     await page.locator('[data-admin-smoke="workbench-release-reset"]').click()
     assert.equal(await page.locator('.release-checklist input:checked').count(), 0)
+    const feedback = page.locator('.arco-message-list')
+    assert.equal(await feedback.evaluate(element => getComputedStyle(element).position), 'fixed')
     await page.locator('[data-workbench-section="maintenance"] > summary').click()
     await page.locator('[data-workbench-section="release-checklist"] > summary').click()
-    for (const width of [375, 768, 1440]) {
+    await feedback.waitFor({ state: 'hidden' })
+    for (const width of [320, 375, 768, 1440]) {
         await page.setViewportSize({ width, height: 1000 })
         await page.waitForFunction((target) => {
             const store = document.querySelector('#app').__vue_app__.config.globalProperties.$pinia._s.get('app')
@@ -142,6 +145,15 @@ try {
             return { visible: Boolean(hit && (hit === element || element.contains(hit))), viewport: innerWidth, mobile: appStore.isMobile, collapsed: appStore.isCollapsed, heading: rect.toJSON(), content: main?.getBoundingClientRect().toJSON(), contentStyle: main?.getAttribute('style'), padding: main ? getComputedStyle(main).paddingLeft : null, workbench: document.querySelector('.workbench-page')?.getBoundingClientRect().toJSON(), sidebar: document.querySelector('.layout-sider')?.getBoundingClientRect().toJSON(), hit: hit?.outerHTML.slice(0, 300) }
         })
         assert.equal(hitState.visible, true, `${width}px 工作台标题被侧栏或顶栏遮挡: ${JSON.stringify(hitState)}`)
+        const tasks = await page.locator('.task-panel').boundingBox()
+        const metrics = await page.locator('.data-section').boundingBox()
+        assert.ok(tasks && metrics)
+        if (width === 1440) {
+            assert.ok(Math.abs(metrics.y - tasks.y) <= 1 && metrics.x >= tasks.x + tasks.width,
+                '桌面工作台的主要任务和统计应并排显示')
+        } else {
+            assert.ok(metrics.y >= tasks.y + tasks.height, '窄屏上统计应显示在主要任务下面')
+        }
         await page.screenshot({
             path: path.join(output, `workbench-${width}.png`),
             fullPage: true
@@ -237,7 +249,7 @@ try {
     assert.equal(await page.locator('.metric-value').count(), 4)
     assert.equal(pageErrors.length, 0, pageErrors.join('; '))
     console.log(
-        '工作台冒烟通过：真实数据、权限过滤、空数据、失败保留与重试、12秒超时、键盘展开、临时自查及375/768/1440px无横向溢出。'
+        '工作台冒烟通过：真实数据、权限过滤、空数据、失败保留与重试、12秒超时、键盘展开、反馈样式、临时自查及320/375/768/1440px无横向溢出。'
     )
 } finally {
     await context.close()

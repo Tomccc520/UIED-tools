@@ -17,7 +17,7 @@
     </admin-page-header>
 
     <config-edit-frame
-      :loading="isLoadingData" :ready="hasLoadedData" :error="loadErrorMessage"
+      :loading="isLoadingData" :ready="hasLoadedData" :error="catalogLoadError"
       :save-error="submitError" :dirty="hasUnsavedChanges" :saving="isSubmitting"
       :saved-at="lastSavedAt" :show-save-bar="!simpleMode" @retry="reloadCatalogData"
     >
@@ -159,6 +159,7 @@ const canSaveCatalog = computed(() =>
   )
 );
 const catalogRefreshWarning = ref("");
+const catalogSyncReloadRequired = ref(false);
 const isRefreshingCatalogConfig = ref(false);
 let catalogRefreshVersion = 0;
 let catalogRefreshPromise: Promise<boolean> | null = null;
@@ -796,6 +797,13 @@ const {
   reloadConfiguration,
 } = useConfigLoad(hasUnsavedChanges);
 
+/** 同步已写入、目录读取失败时只引导重新加载，防止再次执行批量写入。 */
+const catalogLoadError = computed(() =>
+  catalogSyncReloadRequired.value && loadErrorMessage.value
+    ? "内置工具已同步，当前列表读取失败。请重新加载查看。"
+    : loadErrorMessage.value
+);
+
 /** 仅在读取成功后回填目录与保存基线，失败时保留编辑并禁用发布。 */
 const getData = async () =>
   loadConfiguration(async () => {
@@ -806,6 +814,7 @@ const getData = async () =>
     toolsCategoryTreeEditor.value =
       formData.toolsCategoryTree.trim() || defaultToolsCategoryTreeJson;
     updateBaselineSnapshot();
+    catalogSyncReloadRequired.value = false;
   });
 
 /**
@@ -936,24 +945,25 @@ const syncFrontendToolCatalogSeed = async () => {
     );
     return;
   }
+  const syncRules = syncToolConsumeRulesOnSeed.value;
   try {
     await feedback.confirm(
-      syncToolConsumeRulesOnSeed.value
+      syncRules
         ? "将按当前前端默认工具树批量同步高频工具主数据，并把策略字段写入登录与积分策略，是否继续？"
         : "将按当前前端默认工具树批量同步高频工具主数据，本次不写入登录与积分策略，是否继续？"
     );
   } catch {
     return;
   }
+  if (isSubmitting.value || isLoadingData.value || loadErrorMessage.value || hasUnsavedChanges.value) return;
   let successText = "高频工具主数据同步完成";
-  await runSubmit(
+  const synced = await runSubmit(
     async () => {
       const syncResult = (await syncWebsiteCatalogSeed({
         force: 1,
-        syncToolConsumeRules: syncToolConsumeRulesOnSeed.value ? 1 : 0,
+        syncToolConsumeRules: syncRules ? 1 : 0,
       })) as WebsiteCatalogSyncResult;
-      await getConfig();
-      await getData();
+      catalogSyncReloadRequired.value = true;
       successText = `批量同步完成：${syncResult.categoryCount} 个一级分类，${
         syncResult.toolCount
       } 个工具，${syncResult.explicitToolKeyCount} 个显式 toolKey，${
@@ -962,6 +972,8 @@ const syncFrontendToolCatalogSeed = async () => {
     },
     { successText: () => successText }
   );
+  if (!synced) return;
+  await Promise.all([getData(), refreshCatalogConfig()]);
 };
 
 /**

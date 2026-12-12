@@ -18,3 +18,22 @@ func TestHasCompatiblePermission(t *testing.T) {
 		t.Fatal("只读页面权限不应越权兼容保存接口")
 	}
 }
+
+// TestCompatiblePermissionSubsets 枚举角色所有子集，新增模型读取权限只能由直接授权或历史页面读取权限获得。
+func TestCompatiblePermissionSubsets(t *testing.T) {
+	names := []string{"setting:ai:provider:detail", "setting:ai:provider:models", "setting:ai:provider:save", "setting:ai:model:save", "setting:ai:model:detail", "setting:ai:provider:models:other"}
+	for subset := 0; subset < 1<<len(names); subset++ {
+		var granted []string
+		for i, auth := range names {
+			if subset&(1<<i) != 0 {
+				granted = append(granted, auth, auth)
+			}
+		}
+		for i, auth := range names {
+			want := subset&(1<<i) != 0 || (i == 1 && subset&1 != 0)
+			if hasCompatiblePermission(granted, auth) != want {
+				t.Fatalf("权限组合=%b 目标=%s", subset, auth)
+			}
+		}
+	}
+}

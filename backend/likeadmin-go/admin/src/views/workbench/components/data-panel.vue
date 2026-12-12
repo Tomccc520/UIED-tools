@@ -33,16 +33,16 @@ defineProps<{ metricItems: MetricItem[] }>()
 <style lang="scss" scoped>
 .metric-grid {
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     margin: 0;
-    padding: 20px 0;
+    padding: 0 0 16px;
+    gap: 8px;
 }
 .metric-item {
-    padding: 4px 20px;
-    border-right: 1px solid var(--uied-admin-border);
-}
-.metric-item:last-child {
-    border: 0;
+    min-width: 0;
+    padding: 12px;
+    border-radius: 6px;
+    background: var(--color-fill-1);
 }
 dt {
     color: var(--color-text-2);
@@ -57,6 +57,7 @@ dd {
     font-size: 24px;
     line-height: 1.25;
     font-weight: 600;
+    font-variant-numeric: tabular-nums;
     overflow-wrap: anywhere;
 }
 .metric-total {
@@ -71,18 +72,14 @@ dd {
     color: var(--color-text-2);
     font-weight: 500;
 }
-@media (max-width: 1100px) {
+@container (min-width: 680px) {
     .metric-grid {
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-        row-gap: 20px;
-    }
-    .metric-item:nth-child(2) {
-        border: 0;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
     }
 }
 @media (max-width: 400px) {
     .metric-item {
-        padding: 4px 12px;
+        padding: 10px;
     }
     .metric-value {
         font-size: 22px;

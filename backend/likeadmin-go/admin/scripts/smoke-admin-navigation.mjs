@@ -92,38 +92,59 @@ fs.mkdirSync(outputDir, { recursive: true })
 try {
     const { page, context, errors } = await createPage(browser, token, 1440)
     await page.locator('.menu-search:visible').waitFor()
-    const groups = await page.locator('.menu-group-title:visible').allTextContents()
-    assert.ok(groups.includes('业务运营') && groups.includes('系统管理'))
+    const sidebar = page.locator('.sidebar .side:visible')
+    await sidebar.getByText('日常运营', { exact: true }).waitFor()
+    await sidebar.getByText('网站设置', { exact: true }).waitFor()
+    await sidebar.getByText('系统与渠道', { exact: true }).waitFor()
     await page.locator('.menu-search:visible').click()
     let input = await searchFor(page, '工具上架')
-    assert.match(await page.locator('.search-item').first().innerText(), /工具主数据/)
+    assert.match(await page.locator('.search-item').first().innerText(), /工具管理/)
     await input.press('Enter')
     await page.waitForURL('**/official_site/tools_catalog')
     await page.locator('.arco-modal:visible').waitFor({ state: 'hidden' })
 
     await page.getByRole('button', { name: '打开全局搜索', exact: true }).click()
-    await searchFor(page, '备案')
+    input = await searchFor(page, '备案')
+    await page.keyboard.press('Control+k')
+    assert.equal(await input.inputValue(), '备案', '搜索已经打开时快捷键应保留检索词')
+    await input.dispatchEvent('keydown', { key: 'Enter', code: 'Enter', isComposing: true, bubbles: true, cancelable: true })
+    await page.locator('.arco-modal:visible').waitFor()
+    assert.match(page.url(), /\/official_site\/tools_catalog$/)
     await page.locator('.search-item').first().click()
     await page.waitForURL('**/official_site/filing')
 
+    // 只修改浏览器草稿。取消离开时同时保留当前表单和已经找到的搜索结果。
+    const filingInput = page.getByRole('textbox', { name: '条目 1 显示内容' })
+    if (!(await filingInput.count())) {
+        await page.locator('[data-admin-smoke="website-filing-add"]').click()
+    }
+    await filingInput.fill('本地搜索草稿回归')
     await page.keyboard.press('Control+k')
     input = await searchFor(page, '榜单')
     assert.equal(await page.locator('.search-item').count(), 2)
     await input.press('ArrowDown')
     await page.waitForFunction(() =>
-        document.querySelector('.search-item.is-active')?.textContent?.includes('热榜管理')
+        document.querySelector('.search-item.is-active')?.textContent?.includes('工具排行')
     )
     await input.press('Enter')
+    let leaveDialog = page.locator('.arco-modal:visible').filter({ hasText: '当前页面存在未保存更改' })
+    await leaveDialog.getByRole('button', { name: '取消', exact: true }).click()
+    await leaveDialog.waitFor({ state: 'hidden' })
+    assert.equal(await filingInput.inputValue(), '本地搜索草稿回归')
+    assert.equal(await input.inputValue(), '榜单')
+    await input.press('Enter')
+    leaveDialog = page.locator('.arco-modal:visible').filter({ hasText: '当前页面存在未保存更改' })
+    await leaveDialog.getByRole('button', { name: '确定', exact: true }).click()
     await page.waitForURL('**/official_site/tool_ranking_manage')
 
     await page.getByRole('button', { name: '展开或收起侧栏', exact: true }).click()
     await page.locator('.menu-search--collapsed:visible').waitFor()
     await page.getByRole('button', { name: '展开或收起侧栏', exact: true }).click()
-    await page.locator('.menu-group-title:visible').filter({ hasText: '业务运营' }).waitFor()
+    await page.locator('.menu-group-title:visible').filter({ hasText: '日常运营' }).waitFor()
     assert.ok(
         await page
             .locator('.sidebar .side:visible')
-            .getByText('官网设置', { exact: true })
+            .getByText('网站设置', { exact: true })
             .isVisible()
     )
     await page.getByRole('button', { name: '打开通知配置', exact: true }).click()
@@ -145,12 +166,26 @@ try {
 
     for (const width of [320, 375, 768]) {
         const { page, context, errors } = await createPage(browser, token, width)
+        if (width <= 600) {
+            assert.equal(await page.getByRole('button', { name: '进入全屏' }).isVisible(), false)
+            const brandFits = await page.locator('.left-brand').evaluate(brand => {
+                const bounds = brand.getBoundingClientRect()
+                const logo = brand.querySelector('.brand-logo-wrap')?.getBoundingClientRect()
+                return logo && logo.width > 0 && logo.left >= bounds.left - 1 && logo.right <= bounds.right + 1
+            })
+            assert.ok(brandFits, `${width}px 顶部品牌被遮挡`)
+        }
+        const searchTrigger = page.getByRole('button', { name: '打开全局搜索', exact: true })
+        await searchTrigger.click()
+        await searchFor(page, '备案')
+        await page.keyboard.press('Escape')
+        await page.locator('.arco-modal:visible').waitFor({ state: 'hidden' })
         await page.getByRole('button', { name: '展开或收起侧栏', exact: true }).click()
         await page.locator('.arco-drawer:visible .menu-search').waitFor()
         assert.ok(
             await page
                 .locator('.arco-drawer:visible')
-                .getByText('官网设置', { exact: true })
+                .getByText('网站设置', { exact: true })
                 .isVisible()
         )
         await page.locator('.arco-drawer:visible .menu-search').click()
@@ -234,6 +269,11 @@ try {
         await fixture.page.getByText('通知配置加载失败，请重试', { exact: true }).count(),
         0
     )
+    const noticeButton = fixture.page.getByRole('button', { name: /测试通知场景/ })
+    await noticeButton.focus()
+    await noticeButton.press('Enter')
+    await fixture.page.waitForURL('**/qa_notice/list')
+    await fixture.page.locator('.notice-panel').waitFor({ state: 'hidden' })
     assert.deepEqual(fixture.errors, [])
     await fixture.context.close()
     console.log('通知配置独立拦截回归：成功、空数据、接口失败、重试恢复均通过，无伪待办')

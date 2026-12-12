@@ -53,15 +53,18 @@
                 <li>
                     <a-tooltip :content="`全局搜索（${searchHotkeyLabel}）`">
                         <a-button
-                            class="nav-btn"
+                            class="nav-btn nav-search-btn"
                             type="outline"
-                            shape="circle"
                             aria-label="打开全局搜索"
+                            aria-haspopup="dialog"
+                            :aria-keyshortcuts="isMacDevice ? 'Meta+K' : 'Control+K'"
                             @click="openSearchModal"
                         >
                             <template #icon>
                                 <icon-search />
                             </template>
+                            <span class="nav-search-label">搜索功能</span>
+                            <kbd class="nav-search-key" aria-hidden="true">{{ searchHotkeyLabel }}</kbd>
                         </a-button>
                     </a-tooltip>
                 </li>
@@ -80,7 +83,7 @@
                         </div>
                     </a-tooltip>
                 </li>
-                <li>
+                <li class="header-fullscreen-action">
                     <a-tooltip :content="isFullscreen ? '退出全屏' : '全屏'">
                         <a-button
                             class="nav-btn"
@@ -135,9 +138,7 @@
                     placeholder="搜索功能或用途，例如：广告、工具上架、备案"
                     aria-label="搜索后台功能"
                     allow-clear
-                    @keydown.down.prevent="highlightNextSearchItem"
-                    @keydown.up.prevent="highlightPrevSearchItem"
-                    @keydown.enter.prevent="handleSearchSubmit"
+                    @keydown="handleSearchKeydown"
                     @search="handleSearchSubmit"
                 />
                 <div
@@ -160,15 +161,15 @@
                     </a-space>
                 </div>
                 <div class="search-panel-meta">
-                    <span>{{ searchResultSummary }}</span>
+                    <span role="status">{{ searchResultSummary }}</span>
                     <span>↑ ↓ 选择 · 回车打开</span>
                 </div>
                 <a-empty
                     v-if="!visibleSearchItems.length"
-                    description="没找到对应菜单，换个关键词，或者直接从左侧导航进入。"
+                    :description="searchKeyword.trim() ? '没有匹配的功能，试试其他关键词。' : '当前账号没有可访问的功能。'"
                 >
                     <template #extra>
-                        <a-button type="outline" size="small" @click="searchKeyword = ''">
+                        <a-button v-if="searchKeyword.trim()" type="outline" size="small" @click="clearSearchKeyword">
                             清空搜索词
                         </a-button>
                     </template>
@@ -230,21 +231,11 @@
                         :data="noticeItems"
                     >
                         <template #item="{ item }">
-                            <a-list-item class="notice-item" @click="handleNoticeJump(item)">
-                                <a-space
-                                    direction="vertical"
-                                    :size="2"
-                                    fill
-                                    class="notice-item__body"
-                                >
-                                    <div class="notice-item__head">
-                                        <a-typography-text bold>{{ item.name }}</a-typography-text>
-                                    </div>
-                                    <a-typography-text type="secondary" :ellipsis="{ rows: 1 }">
-                                        {{ item.desc }}
-                                    </a-typography-text>
-                                    <div class="notice-item__path">{{ item.targetPath }}</div>
-                                </a-space>
+                            <a-list-item class="notice-item">
+                                <button type="button" class="notice-item__button" @click="handleNoticeJump(item)">
+                                    <strong>{{ item.name }}</strong>
+                                    <span>{{ item.desc }}</span>
+                                </button>
                             </a-list-item>
                         </template>
                     </a-list>
@@ -284,6 +275,7 @@ import {
     IconSettings
 } from '@arco-design/web-vue/es/icon'
 import { useFullscreen } from '@vueuse/core'
+import { isNavigationFailure, NavigationFailureType } from 'vue-router'
 
 type SearchMenuItem = AdminNavigationItem
 
@@ -380,6 +372,7 @@ const searchVisible = ref(false)
 const searchKeyword = ref('')
 const searchInputRef = ref<{ focus?: () => void }>()
 const searchResultRef = ref<HTMLElement>()
+const searchNavigating = ref(false)
 
 const noticeDrawerVisible = ref(false)
 const noticeLoading = ref(false)
@@ -437,29 +430,51 @@ const toggleCollapsed = () => {
 }
 
 /**
- * 函数说明：打开全局搜索弹层并重置检索词。
+ * 函数说明：首次打开清空检索词，再按快捷键时保留内容并把焦点移回输入框。
  */
 const openSearchModal = () => {
+    if (!searchVisible.value) {
+        searchKeyword.value = ''
+        searchActiveIndex.value = 0
+        searchVisible.value = true
+    }
+    void focusSearchInput()
+}
+
+/** 等输入框渲染或确认弹层关闭后，再把焦点移回搜索。 */
+const focusSearchInput = async () => {
+    await nextTick()
+    searchInputRef.value?.focus?.()
+}
+
+/** 清空检索词后继续在输入框输入。 */
+const clearSearchKeyword = () => {
     searchKeyword.value = ''
-    searchActiveIndex.value = 0
-    searchVisible.value = true
-    nextTick(() => {
-        searchInputRef.value?.focus?.()
-    })
+    void focusSearchInput()
 }
 
 /**
  * 函数说明：统一响应顶部搜索快捷键（Cmd/Ctrl + K），提升后台导航效率。
  */
 const handleGlobalHotkey = (event: KeyboardEvent) => {
-    if (!(event.metaKey || event.ctrlKey)) {
+    if (event.isComposing || !(event.metaKey || event.ctrlKey)) {
         return
     }
     if (event.key.toLowerCase() !== 'k') {
         return
     }
     event.preventDefault()
-    openSearchModal()
+    if (!event.repeat) openSearchModal()
+}
+
+/** 让中文输入法先完成候选词确认，成词后才响应导航键。 */
+const handleSearchKeydown = (event: KeyboardEvent) => {
+    if (event.isComposing || event.keyCode === 229) return
+    if (!['ArrowDown', 'ArrowUp', 'Enter'].includes(event.key)) return
+    event.preventDefault()
+    if (event.key === 'ArrowDown') highlightNextSearchItem()
+    else if (event.key === 'ArrowUp') highlightPrevSearchItem()
+    else handleSearchSubmit()
 }
 
 /**
@@ -503,15 +518,28 @@ const highlightPointerSearchItem = (event: PointerEvent, index: number) => {
 }
 
 /**
- * 函数说明：执行菜单跳转，支持内部路由与外链菜单。
+ * 函数说明：执行菜单跳转，只有离开成功才收起搜索；取消离开时保留检索和草稿。
  */
-const handleSearchJump = (item: SearchMenuItem) => {
-    searchVisible.value = false
+const handleSearchJump = async (item: SearchMenuItem) => {
+    if (searchNavigating.value) return
     if (item.external) {
         window.open(item.path, '_blank', 'noopener,noreferrer')
+        searchVisible.value = false
         return
     }
-    router.push(item.path)
+    searchNavigating.value = true
+    try {
+        const failure = await router.push(item.path)
+        if (!failure || isNavigationFailure(failure, NavigationFailureType.duplicated)) {
+            searchVisible.value = false
+        }
+    } catch (error) {
+        console.error('[admin-navigation] 打开搜索结果失败', error)
+        Message.error('无法打开该功能，请重试')
+    } finally {
+        searchNavigating.value = false
+        if (searchVisible.value) await focusSearchInput()
+    }
 }
 
 watch(
@@ -757,13 +785,13 @@ onBeforeUnmount(() => {
     background: transparent;
     color: var(--color-text-2, #4e5969);
     font-size: 15px;
-    transition: all 0.2s ease;
+    transition: background-color 160ms ease, border-color 160ms ease, color 160ms ease;
 }
 
 .nav-btn:hover {
-    color: rgb(var(--arcoblue-6));
-    border-color: rgba(60, 94, 255, 0.28);
-    background: rgba(60, 94, 255, 0.06);
+    color: var(--uied-admin-accent);
+    border-color: var(--color-primary-light-3);
+    background: var(--uied-admin-accent-soft);
 }
 
 .menu-trigger-btn {
@@ -775,6 +803,23 @@ onBeforeUnmount(() => {
         width: 32px;
         height: 32px;
         min-width: 32px;
+    }
+
+    .nav-search-btn {
+        width: auto;
+        gap: 8px;
+        padding-inline: 10px;
+        border-radius: 6px;
+        font-size: 13px;
+    }
+
+    .nav-search-key {
+        font: inherit;
+        font-size: 11px;
+        color: var(--color-text-2);
+        background: var(--color-fill-2);
+        border-radius: 4px;
+        padding: 1px 5px;
     }
 
     .trigger-btn,
@@ -888,19 +933,21 @@ onBeforeUnmount(() => {
         line-height: 1.7;
     }
 
-    .notice-item {
+    .notice-item__button {
+        display: grid;
+        width: 100%;
+        min-height: 44px;
+        text-align: left;
+        gap: 4px;
+        background: transparent;
+        color: var(--color-text-1);
+        padding: 8px;
+        border-radius: 6px;
         cursor: pointer;
-    }
 
-    .notice-item__body {
-        min-width: 0;
-        flex: 1;
-    }
-
-    .notice-item__path {
-        color: var(--color-text-3);
-        font-size: 11px;
-        overflow-wrap: anywhere;
+        &:hover { background: var(--uied-admin-accent-soft); }
+        &:focus-visible { outline: 2px solid var(--uied-admin-accent); }
+        span { color: var(--color-text-2); font-size: 12px; }
     }
 }
 
@@ -914,11 +961,29 @@ onBeforeUnmount(() => {
         li {
             padding: 0 6px;
         }
+        .nav-search-btn {
+            width: 36px;
+            padding: 0;
+            border-radius: 50%;
+        }
+        .nav-search-label,
+        .nav-search-key {
+            display: none;
+        }
+        .nav-search-btn :deep(.arco-btn-icon) {
+            margin-right: 0;
+        }
     }
 
     .left-side {
         gap: 10px;
         padding-left: 14px;
+    }
+}
+
+@media (max-width: 600px) {
+    .right-side > li.header-fullscreen-action {
+        display: none;
     }
 }
 </style>

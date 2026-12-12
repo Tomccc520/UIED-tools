@@ -11,7 +11,7 @@
         <admin-page-header title="学习与更新">
             <template #subtitle>维护首页文章栏目和网站更新记录。</template>
             <template #extra>
-                <a-button data-admin-smoke="frontend-layout-preview" @click="openToolsHomePreview">预览首页</a-button>
+                <a-button data-admin-smoke="frontend-layout-preview" @click="openToolsHomePreview">预览已保存的首页</a-button>
                 <a-button data-admin-smoke="frontend-layout-reload" :loading="isLoadingData" :disabled="isSubmitting" @click="retryLoadData">重新加载</a-button>
             </template>
         </admin-page-header>
@@ -43,7 +43,7 @@
                         </details>
                     </a-tab-pane>
                     <a-tab-pane key="pageOps" title="更新记录">
-                        <div class="content-section-heading"><div><h2>版本记录</h2><p>新增版本或选择已有版本编辑。</p></div><a-button @click="openChangelogPreview">预览更新记录</a-button></div>
+                        <div class="content-section-heading"><div><h2>版本记录</h2><p>新增版本或选择已有版本编辑。</p></div><a-button @click="openChangelogPreview">预览已保存的更新记录</a-button></div>
                         <content-timeline-editor v-model="formData.toolsChangelogTimeline" :default-value="defaultTimeline" :disabled="!canEdit" />
                         <details class="content-optional" :open="pageOptionsExpanded" @toggle="syncPageOptionsExpanded">
                             <summary>页面文案、链接与开源说明</summary>
@@ -71,7 +71,7 @@
             <template #actions><a-button v-perms="['setting:website:frontendLayout:save']" data-admin-smoke="frontend-layout-save-top" type="primary" :loading="isSubmitting" :disabled="!canEdit || isLoadingData || !hasLoadedData || Boolean(loadErrorMessage) || !hasUnsavedChanges" @click="handleSubmit">保存网站内容</a-button></template>
         </config-edit-frame>
         <a-modal v-model:visible="importVisible" title="导入本页配置" :footer="false" unmount-on-close>
-            <p>导入会替换文件中包含的本页字段。检查无误后再保存生效。</p>
+            <p>粘贴一个本页导出的 JSON 对象，包含的字段会更新到草稿。检查后保存即可生效。</p>
             <a-textarea :readonly="!canEdit" v-model="importSource" :rows="12" :textarea-attrs="{ 'aria-label': '导入配置 JSON' }" />
             <a-alert v-if="importError" class="content-message" type="error" :closable="false">{{ importError }}</a-alert>
             <div class="content-import-actions"><a-button @click="importVisible = false">取消</a-button><a-button :disabled="!canEdit" type="primary" @click="applyImport">应用到草稿</a-button></div>
@@ -179,7 +179,9 @@ const openImport = () => { if (!canOperate()) return; importSource.value = ''; i
 const applyImport = () => {
     if (!canOperate()) return
     try {
-        const source = readConfigObjectArray('[' + importSource.value + ']', '导入配置')[0]
+        const objects = readConfigObjectArray('[' + importSource.value + ']', '导入配置')
+        if (objects.length !== 1) throw new Error('每次只能导入一个 JSON 配置对象')
+        const [source] = objects
         const next = readFrontendContent(source)
         const keys = frontendContentKeys.filter(key => Object.prototype.hasOwnProperty.call(source, key))
         if (!keys.length) throw new Error('没有找到本页可导入的配置字段')

@@ -808,8 +808,60 @@ func saveWebsiteConfigUpdates(db *gorm.DB, updates []websiteConfigUpdate) error 
 	})
 }
 
+// validateWebsiteConfigLists 函数说明：只校验本次提交的列表，兼容显式清空和对象扩展字段，阻止错误内容触发展示兜底并被误保存。
+func validateWebsiteConfigLists(patch req.SettingWebsiteReq) error {
+	fields := []struct {
+		label string
+		value *string
+	}{
+		{"技术支持链接", patch.ToolsFooterSupportLinks},
+		{"备案与版权链接", patch.ToolsFooterRecordLinks},
+		{"热门工具", patch.ToolsHotTools},
+		{"顶部横幅", patch.ToolsBannerSlides},
+		{"顶部导航链接", patch.ToolsHeaderLinks},
+		{"搜索快捷工具", patch.ToolsSearchQuickTools},
+		{"侧栏推荐链接", patch.ToolsSidebarRecommend},
+		{"侧栏分类菜单", patch.ToolsSidebarCategoryMenus},
+		{"侧栏菜单分组", patch.ToolsSidebarMenuBlocks},
+		{"工具分类与目录", patch.ToolsCategoryTree},
+		{"侧栏底部链接", patch.ToolsSidebarBottomLinks},
+		{"AI 工具箱侧栏菜单", patch.ToolsAiToolboxSidebarMenus},
+		{"更新记录快捷链接", patch.ToolsChangelogHeaderLinks},
+		{"更新记录资料链接", patch.ToolsChangelogMetaLinks},
+		{"更新记录正文", patch.ToolsChangelogTimeline},
+		{"AI 对话快捷链接", patch.ToolsAiChatHeaderLinks},
+		{"AI 工具快捷链接", patch.ToolsAiCommonHeaderLinks},
+		{"页脚快捷入口", patch.ToolsFooterQuickSections},
+		{"页脚友情链接", patch.ToolsFooterFriendSections},
+		{"官方媒体链接", patch.ToolsOfficialMediaLinks},
+		{"页面 SEO", patch.ToolsSeoPages},
+	}
+	for _, field := range fields {
+		if field.value == nil {
+			continue
+		}
+		raw := strings.TrimSpace(*field.value)
+		if raw == "" {
+			continue
+		}
+		var list []json.RawMessage
+		if raw[0] != '[' || json.Unmarshal([]byte(raw), &list) != nil {
+			return response.AssertArgumentError.Make("“" + field.label + "”必须是有效的 JSON 列表")
+		}
+		for _, item := range list {
+			if len(item) == 0 || item[0] != '{' {
+				return response.AssertArgumentError.Make("“" + field.label + "”中的每一项必须是 JSON 对象")
+			}
+		}
+	}
+	return nil
+}
+
 // Save 函数说明：校验并按请求字段白名单事务保存官网配置，禁止用读取时的全量快照回写未提交字段。
 func (wSrv settingWebsiteService) Save(wsReq req.SettingWebsiteReq) error {
+	if err := validateWebsiteConfigLists(wsReq); err != nil {
+		return err
+	}
 	if wsReq.ToolsHomepageLearningRssURL != nil && strings.TrimSpace(*wsReq.ToolsHomepageLearningRssURL) != "" {
 		if err := defaults.ValidateHomepageLearningRSSURL(*wsReq.ToolsHomepageLearningRssURL); err != nil {
 			return response.AssertArgumentError.Make(err.Error())

@@ -2,6 +2,7 @@ package channel
 
 import (
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -83,15 +84,22 @@ func buildDomainDefaults() map[string]string {
 	}
 }
 
-// saveBatch 函数说明：批量保存渠道配置键值，保障同一页面一次提交完整落库
-func (srv channelService) saveBatch(configType string, values map[string]string) (e error) {
-	for name, value := range values {
-		err := util.ConfigUtil.Set(srv.db, configType, name, value)
-		if e = response.CheckErr(err, "saveBatch Set err"); e != nil {
-			return
-		}
+// saveBatch 函数说明：同一渠道整批提交，任一键失败全部回滚；按固定键顺序加锁，避免同渠道并发反序等待。
+func (srv channelService) saveBatch(configType string, values map[string]string) error {
+	names := make([]string, 0, len(values))
+	for name := range values {
+		names = append(names, name)
 	}
-	return
+	sort.Strings(names)
+	err := srv.db.Transaction(func(tx *gorm.DB) error {
+		for _, name := range names {
+			if err := util.ConfigUtil.Set(tx, configType, name, values[name]); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	return response.CheckErr(err, "Save channel configuration err")
 }
 
 // H5Detail 函数说明：读取 H5 渠道配置详情

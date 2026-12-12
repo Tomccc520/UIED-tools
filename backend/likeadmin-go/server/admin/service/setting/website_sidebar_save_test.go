@@ -1,9 +1,11 @@
 package setting
 
 import (
+	"encoding/json"
 	"likeadmin/admin/schemas/req"
 	defaults "likeadmin/admin/service/defaults"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -116,5 +118,96 @@ func TestSaveWebsiteRejectsRSSBeforeWrite(t *testing.T) {
 		ToolsHomepageLearningRssURL: stringPointer("http://127.0.0.1/private"),
 	}); err == nil {
 		t.Fatal("invalid RSS URL was accepted")
+	}
+}
+
+// TestWebsiteFieldPairs 穷举不同配置字段的任意两两组合，检查写入集、未知字段隔离和每一处注入失败的回滚。
+func TestWebsiteFieldPairs(t *testing.T) {
+	db, store := newWebsitePatchTestDB(t, nil)
+	service := settingWebsiteService{db: db}
+	schema := reflect.TypeOf(req.SettingWebsiteReq{})
+	// 通过外部 JSON 契约产生字段名，避免用实现生成自己的预期值。
+	for i := 0; i < schema.NumField(); i++ {
+		first := schema.Field(i).Tag.Get("json")
+		for j := i + 1; j < schema.NumField(); j++ {
+			second := schema.Field(j).Tag.Get("json")
+			patch := req.SettingWebsiteReq{}
+			for _, idx := range []int{i, j} {
+				value := "[]"
+				if schema.Field(idx).Name == "ToolsHomepageLearningRssURL" {
+					value = ""
+				}
+				reflect.ValueOf(&patch).Elem().Field(idx).Set(reflect.ValueOf(&value))
+			}
+			store.values = map[string]string{"other": "未提交"}
+			count := store.commits
+			if err := service.Save(patch); err != nil {
+				t.Fatalf("%s + %s 保存失败: %v", first, second, err)
+			}
+			_, a := store.values[first]
+			_, b := store.values[second]
+			if !a || !b || len(store.values) != 3 || store.values["other"] != "未提交" || store.commits != count+1 || store.queries != 0 {
+				t.Fatalf("%s + %s 出现额外读取、遗漏或跨字段写入", first, second)
+			}
+			// 相邻组合的第二个字段失败时，首个字段不得提前发布。
+			if j == i+1 {
+				store.values = map[string]string{first: "原值"}
+				store.failKey = second
+				if err := service.Save(patch); err == nil || store.values[first] != "原值" || len(store.values) != 1 || store.commits != count+1 {
+					t.Fatalf("%s 写入失败后泄露了 %s 的部分结果", second, first)
+				}
+				store.failKey = ""
+			}
+		}
+	}
+}
+
+// TestWebsiteListExtensions 验证每个可编辑列表的未知字段、超大整数和嵌套值能往返，畸形列表不能连带保存其他字段。
+func TestWebsiteListExtensions(t *testing.T) {
+	fields := strings.Fields(`toolsFooterSupportLinks toolsFooterRecordLinks toolsHotTools toolsBannerSlides
+		toolsHeaderLinks toolsSearchQuickTools toolsSidebarRecommend toolsSidebarCategoryMenus toolsSidebarMenuBlocks
+		toolsCategoryTree toolsSidebarBottomLinks toolsAiToolboxSidebarMenus toolsChangelogHeaderLinks toolsChangelogMetaLinks
+		toolsChangelogTimeline toolsAiChatHeaderLinks toolsAiCommonHeaderLinks toolsFooterQuickSections
+		toolsFooterFriendSections toolsOfficialMediaLinks toolsSeoPages`)
+	db, store := newWebsitePatchTestDB(t, nil)
+	service := settingWebsiteService{db: db}
+	for _, name := range fields {
+		for _, extra := range []string{"9007199254740993", `{"keep":[null,0,false,"中文"]}`, "true"} {
+			valid := `[{"version":"3.0.7","title":"正文","date":"今天","features":[{"title":"说明","points":["内容"]}],"extra":` + extra + "}]"
+			body, err := json.Marshal(map[string]string{name: valid})
+			var patch req.SettingWebsiteReq
+			if err != nil || json.Unmarshal(body, &patch) != nil {
+				t.Fatal("列表请求构造失败", name)
+			}
+			store.values = map[string]string{}
+			if err := service.Save(patch); err != nil {
+				t.Fatal(name, err)
+			}
+			var records []map[string]json.RawMessage
+			if err := json.Unmarshal([]byte(store.values[name]), &records); err != nil {
+				t.Fatal(name, err)
+			}
+			// 更新记录会补齐缺少的内置版本，用户提交的版本仍必须且只能出现一次。
+			matched := 0
+			for _, record := range records {
+				if string(record["version"]) == `"3.0.7"` && string(record["extra"]) == extra {
+					matched++
+				}
+			}
+			if matched != 1 || (name != toolsChangelogTimelineConfigName && len(records) != 1) {
+				t.Fatalf("%s 未保留扩展值 %s", name, extra)
+			}
+		}
+		for _, invalid := range []string{"null", "{}", "[1]", "[null]", "[{},[1]]", "[{"} {
+			before := store.begins
+			body, err := json.Marshal(map[string]string{"name": "不得写入", name: invalid})
+			var patch req.SettingWebsiteReq
+			if err != nil || json.Unmarshal(body, &patch) != nil {
+				t.Fatal("非法请求样本构造失败", name)
+			}
+			if err := service.Save(patch); err == nil || store.begins != before {
+				t.Fatalf("%s 非法列表 %s 未在事务前拒绝", name, invalid)
+			}
+		}
 	}
 }

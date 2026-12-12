@@ -57,25 +57,33 @@ func (stub *websiteBindingServiceStub) Detail() (map[string]string, error) {
 func requestWebsiteBinding(t *testing.T, payload string) (*websiteBindingServiceStub, response.Response) {
 	t.Helper()
 	stub := &websiteBindingServiceStub{}
-	result := requestWebsiteSaveWithStub(t, payload, stub)
+	result := requestWebsiteSave(t, payload, stub)
 	return stub, result.Response
 }
 
-// requestWebsiteSaveWithStub 函数说明：用可控的保存和回读结果调用真实处理器，解析正常响应及回读失败提示，不访问真实数据库。
-func requestWebsiteSaveWithStub(t *testing.T, payload string, stub *websiteBindingServiceStub) websiteSaveTestResponse {
+// requestWebsiteSave 函数说明：调用真实处理器并解析响应，测试用服务实例控制保存和回读结果。
+func requestWebsiteSave(t *testing.T, payload string, srv service.ISettingWebsiteService) websiteSaveTestResponse {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	recorder := httptest.NewRecorder()
 	context, _ := gin.CreateTestContext(recorder)
 	context.Request = httptest.NewRequest(http.MethodPost, "/setting/website/save", strings.NewReader(payload))
 	context.Request.Header.Set("Content-Type", "application/json")
-	websiteHandler{srv: stub}.save(context)
+	websiteHandler{srv: srv}.save(context)
 	var result websiteSaveTestResponse
 	if err := json.Unmarshal(recorder.Body.Bytes(), &result); err != nil {
 		t.Fatal(err)
 	}
 	result.HandlerErrorCount = len(context.Errors)
 	return result
+}
+
+// TestWebsiteSaveReportsMalformedListAtHTTPBoundary 函数说明：真实处理器和真实保存服务拒绝坏列表并给出字段提示，不进入数据库，也不改变响应封装。
+func TestWebsiteSaveReportsMalformedListAtHTTPBoundary(t *testing.T) {
+	result := requestWebsiteSave(t, `{"name":"不应写入","toolsSeoPages":"[null]"}`, service.NewSettingWebsiteService(nil))
+	if result.Code != response.AssertArgumentError.Code() || result.Msg != "“页面 SEO”中的每一项必须是 JSON 对象" || result.Show || result.HandlerErrorCount == 0 {
+		t.Fatalf("结构化配置错误没有以原有参数错误契约返回: %+v", result)
+	}
 }
 
 // TestWebsiteBindingRejectsInvalidTypes 函数说明：数组、对象、数值和布尔类型不能误入只接受字符串补丁的保存服务。
@@ -108,7 +116,7 @@ func TestWebsiteBindingKeepsPartialRequest(t *testing.T) {
 // TestWebsiteSaveKeepsFullSuccessfulResponse 函数说明：保存和回读均成功时继续返回完整详情，不增加回读提示或改变原有正常成功契约。
 func TestWebsiteSaveKeepsFullSuccessfulResponse(t *testing.T) {
 	stub := &websiteBindingServiceStub{detailData: map[string]string{"name": "完整站点配置", "toolsHeaderLinks": "[]"}}
-	result := requestWebsiteSaveWithStub(t, `{"name":"完整站点配置"}`, stub)
+	result := requestWebsiteSave(t, `{"name":"完整站点配置"}`, stub)
 	data, ok := result.Data.(map[string]interface{})
 	if result.Code != 200 || result.Msg != "成功" || result.Show || result.HandlerErrorCount != 0 || !ok || len(data) != 2 || data["name"] != stub.detailData["name"] || data["toolsHeaderLinks"] != "[]" || len(stub.saves) != 1 || stub.detailReads != 1 {
 		t.Fatalf("正常保存响应契约发生变化: response=%+v saves=%d reads=%d", result, len(stub.saves), stub.detailReads)
@@ -123,7 +131,7 @@ func TestWebsiteSaveReadFailureReportsCommittedSuccess(t *testing.T) {
 	t.Cleanup(func() { core.Logger = originalLogger })
 	privateDetail := "database read failed: private-password-placeholder"
 	stub := &websiteBindingServiceStub{detailError: errors.New(privateDetail), detailData: map[string]string{"name": "不完整数据不能返回"}}
-	result := requestWebsiteSaveWithStub(t, `{"name":"已提交配置"}`, stub)
+	result := requestWebsiteSave(t, `{"name":"已提交配置"}`, stub)
 	data, ok := result.Data.(map[string]interface{})
 	if result.Code != 200 || !result.Show || result.HandlerErrorCount != 0 || result.Msg != "配置已保存，请重新加载查看，无需重复提交" || !ok || len(data) != 2 || data["saved"] != true || data["reloadRequired"] != true || len(stub.saves) != 1 || stub.detailReads != 1 {
 		t.Fatalf("回读失败被误报为保存失败或未明确重载: response=%+v saves=%d reads=%d", result, len(stub.saves), stub.detailReads)
@@ -141,7 +149,7 @@ func TestWebsiteSaveReadFailureReportsCommittedSuccess(t *testing.T) {
 // TestWebsiteSaveFailureSkipsReadback 函数说明：实际保存失败继续返回既有错误响应，不回读详情，也不能使用已保存提示掩盖写入失败。
 func TestWebsiteSaveFailureSkipsReadback(t *testing.T) {
 	stub := &websiteBindingServiceStub{saveError: response.AssertArgumentError.Make("配置参数不合法")}
-	result := requestWebsiteSaveWithStub(t, `{"name":"拒绝写入"}`, stub)
+	result := requestWebsiteSave(t, `{"name":"拒绝写入"}`, stub)
 	if result.Code != response.AssertArgumentError.Code() || result.Msg != "配置参数不合法" || result.Show || result.HandlerErrorCount == 0 || len(stub.saves) != 1 || stub.detailReads != 0 {
 		t.Fatalf("实际保存失败被当作成功或仍进行了回读: response=%+v saves=%d reads=%d", result, len(stub.saves), stub.detailReads)
 	}
