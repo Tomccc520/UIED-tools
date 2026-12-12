@@ -8,6 +8,7 @@
  */
 
 import { completeConfigurationPreviewRefresh, needsConfigurationPreviewRefresh } from './configurationPreview'
+import { readApiCode } from './apiCode'
 
 export type HomepageLearningFilterType = 'all' | 'category_slug' | 'categories'
 
@@ -39,7 +40,7 @@ export interface HomepageLearningRelatedSections {
 }
 
 interface HomepageLearningApiResponse {
-  code?: number
+  code?: unknown
   msg?: string
   data?: unknown
 }
@@ -161,7 +162,7 @@ const normalizeItems = (value: unknown, limit: number): HomepageLearningFeedItem
  */
 const parseHomepageLearningResponse = (payload: unknown): HomepageLearningFeedResult => {
   const response = (payload || {}) as HomepageLearningApiResponse
-  const code = Number(response.code || 0)
+  const code = readApiCode(response.code)
   if (code !== 200) {
     const error = new Error(String(response.msg || '获取每日学习内容失败')) as HomepageLearningApiError
     error.code = code

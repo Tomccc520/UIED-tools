@@ -111,3 +111,30 @@ describe('RSS 多源结果与超时边界', () => {
     expect(request).not.toHaveBeenCalled()
   })
 })
+
+it('属性｜五个来源的 243 种失败、空和有效组合按时间汇总，仅全部失败报错且不写缓存', async () => {
+  const load = vi.spyOn(service, 'fetchRSS')
+  for (let mask = 0; mask < 3 ** 5; mask++) {
+    rssNewsService.clearCache()
+    const expected: NewsItem[] = []
+    let requests = 0
+    load.mockImplementation(async () => {
+      const i = requests++
+      const state = Math.floor(mask / 3 ** i) % 3
+      if (!state) throw Error('离线')
+      if (state === 1) return []
+      const article = { ...sample('来源' + i), date: Date.now() + i, url: 'https://example.org/' + i }
+      expected.unshift(article)
+      return [article]
+    })
+    const result = rssNewsService.getNews()
+    if (mask === 0) {
+      await expect(result).rejects.toThrow('资讯加载失败')
+      expect(service.cache.size).toBe(0)
+    } else {
+      expect(await result, String(mask)).toEqual(expected)
+      expect(rssNewsService.getLastError()).toBeNull()
+    }
+    expect(requests).toBe(5)
+  }
+})

@@ -8,6 +8,7 @@
  */
 
 import defaultChangelogTimeline from '../constants/changelogTimeline'
+import { readApiCode } from './apiCode'
 import type { Tool, ToolCategory, ToolSubCategory } from '@/types/tools'
 import {
   buildLegacyAdvertisingHtml,
@@ -26,8 +27,8 @@ import { completeConfigurationPreviewRefresh, needsConfigurationPreviewRefresh }
 export const normalizeToolSeoTitle = (value: unknown): string => {
   return String(value || '')
     .trim()
-    .replace(/在线工具在线工具/g, '在线工具')
-    .replace(/工具大全工具大全/g, '工具大全')
+    .replace(/(?:在线工具){2,}/g, '在线工具')
+    .replace(/(?:工具大全){2,}/g, '工具大全')
 }
 
 export interface SiteLinkItem {
@@ -368,17 +369,8 @@ const DEFAULT_SITE_PUBLIC_CONFIG: SitePublicConfig = {
   changelogSplitLink: 'https://github.com/Tomccc520/UIED-tools',
   changelogSplitLinkText: '查看完整源码与部署说明',
   changelogStatsText: '当前版本：3.0.7 全栈开源版 | 当前工具总数：334个 | 最后更新：2026-11-25',
-  changelogTimeline: (defaultChangelogTimeline as SiteChangelogTimelineItem[]).map((item) => ({
-    ...item,
-    features: Array.isArray(item.features)
-      ? item.features.map((feature) => ({
-          title: String(feature.title || '').trim(),
-          points: Array.isArray(feature.points)
-            ? feature.points.map((point) => String(point || '').trim()).filter(Boolean)
-            : []
-        }))
-      : []
-  })),
+  // 在下方建立默认配置快照前，使用与接口数据相同的规则一次性整理。
+  changelogTimeline: [],
   aiChatHeaderLinks: [],
   aiCommonHeaderLinks: [
     { name: '每日免费分享最新AI资讯', link: 'https://ai.feishu.cn/wiki/CIktwhQHni3FLwkllYac6Bm2ndb?from=from_copylink' },
@@ -446,8 +438,9 @@ type SiteConfigCacheState = {
   expiresAt: number
 }
 
-let siteConfigCacheState: SiteConfigCacheState | null = null
-let siteConfigPromise: Promise<SitePublicConfig> | null = null
+// 自定义接口和不同超时的展示结果相互隔离，限制长期持有的完整目录数量。
+const siteConfigCache = new Map<string, SiteConfigCacheState>()
+const MAX_CACHED_CONFIGS = 8
 const siteConfigRequests = new Map<string, Promise<SitePublicConfig>>()
 
 type SiteConfigErrorKind = 'network' | 'timeout' | 'http' | 'business' | 'invalid-response'
@@ -692,10 +685,7 @@ export const normalizeChangelogTimeline = (input: unknown): SiteChangelogTimelin
       const versionKey = normalizeChangelogTextKey(item.version)
       const existingItem = versionMap.get(versionKey)
       if (!existingItem) {
-        versionMap.set(versionKey, {
-          ...item,
-          features: normalizeChangelogFeatureItems(item.features)
-        })
+        versionMap.set(versionKey, item)
         return
       }
       existingItem.features = normalizeChangelogFeatureItems([...existingItem.features, ...item.features])
@@ -711,13 +701,12 @@ export const normalizeChangelogTimeline = (input: unknown): SiteChangelogTimelin
   }))
 }
 
-/**
- * 函数说明：复制默认公共配置并归一化更新时间线，避免默认数据中的重复版本进入页面。
- */
-const cloneDefaultSitePublicConfig = (): SitePublicConfig => ({
-  ...DEFAULT_SITE_PUBLIC_CONFIG,
-  changelogTimeline: normalizeChangelogTimeline(DEFAULT_SITE_PUBLIC_CONFIG.changelogTimeline)
-})
+// 默认数据只有 JSON 字段。复用序列化文本，每个调用方独立解析可编辑对象，避免共享嵌套数组。
+DEFAULT_SITE_PUBLIC_CONFIG.changelogTimeline = normalizeChangelogTimeline(defaultChangelogTimeline)
+const defaultConfigJson = JSON.stringify(DEFAULT_SITE_PUBLIC_CONFIG)
+
+/** 返回一份可独立修改的默认配置，不重复归一化所有版本及其说明。 */
+const cloneDefaultSitePublicConfig = (): SitePublicConfig => JSON.parse(defaultConfigJson)
 
 /**
  * 函数说明：清洗热门工具列表配置，支持 title/name 与 link/url 字段兼容
@@ -776,7 +765,7 @@ export const normalizeBannerSlides = (input: unknown): SiteBannerSlideItem[] => 
       return { renderMode, text, image: '', htmlCode: normalizedHTML, link: '', target, height }
     })
     .filter((item): item is SiteBannerSlideItem => Boolean(item))
-  return parsed.length ? parsed : DEFAULT_SITE_PUBLIC_CONFIG.bannerSlides
+  return parsed.length ? parsed : DEFAULT_SITE_PUBLIC_CONFIG.bannerSlides.map(item => ({ ...item }))
 }
 
 /**
@@ -1334,7 +1323,7 @@ const parseSitePublicConfigResponse = (payload: unknown): SitePublicConfig => {
     throw new SiteConfigRequestError('invalid-response')
   }
   const response = payload as Record<string, unknown>
-  if (Number(response.code) !== 200) throw new SiteConfigRequestError('business')
+  if (readApiCode(response.code) !== 200) throw new SiteConfigRequestError('business')
   const data = response.data
   if (!data || typeof data !== 'object' || Array.isArray(data)) {
     throw new SiteConfigRequestError('invalid-response')
@@ -1419,38 +1408,26 @@ export const getRequiredSitePublicConfig = async (
 export const getSitePublicConfig = async (options: SiteConfigOptions = {}): Promise<SitePublicConfig> => {
   const endpoint = options.endpoint || DEFAULT_ENDPOINT
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
-  const now = Date.now()
-
+  const key = JSON.stringify([endpoint, timeoutMs])
+  const cached = siteConfigCache.get(key)
   const previewRefresh = needsConfigurationPreviewRefresh('site-config')
-  if (!options.forceRefresh && !previewRefresh && siteConfigCacheState && siteConfigCacheState.expiresAt > now) {
-    return siteConfigCacheState.data
+  if (!options.forceRefresh && !previewRefresh && cached && cached.expiresAt > Date.now()) {
+    return cached.data
   }
 
-  if (siteConfigPromise) {
-    return siteConfigPromise
+  // 只在请求层合并并发读取，严格门禁永远不会读取展示层的兜底缓存。
+  let entry: SiteConfigCacheState
+  try {
+    const data = await fetchSitePublicConfig(endpoint, timeoutMs)
+    entry = { data, expiresAt: Date.now() + CACHE_TTL_MS }
+    if (endpoint === DEFAULT_ENDPOINT) completeConfigurationPreviewRefresh('site-config')
+  } catch {
+    entry = { data: cloneDefaultSitePublicConfig(), expiresAt: Date.now() + 30_000 }
   }
-
-  siteConfigPromise = (async () => {
-    try {
-      const data = await fetchSitePublicConfig(endpoint, timeoutMs)
-      siteConfigCacheState = {
-        data,
-        expiresAt: Date.now() + CACHE_TTL_MS
-      }
-      completeConfigurationPreviewRefresh('site-config')
-      return data
-    } catch {
-      siteConfigCacheState = {
-        data: cloneDefaultSitePublicConfig(),
-        expiresAt: Date.now() + 30 * 1000
-      }
-      return cloneDefaultSitePublicConfig()
-    } finally {
-      siteConfigPromise = null
-    }
-  })()
-
-  return siteConfigPromise
+  siteConfigCache.delete(key)
+  siteConfigCache.set(key, entry)
+  if (siteConfigCache.size > MAX_CACHED_CONFIGS) siteConfigCache.delete(siteConfigCache.keys().next().value)
+  return entry.data
 }
 
 /**

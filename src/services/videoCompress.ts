@@ -8,6 +8,7 @@
  */
 
 import axios from 'axios'
+import { readApiCode } from './apiCode'
 
 const VIDEO_COMPRESS_CONFIG_ENDPOINT = '/api/common/video/compress/config'
 const VIDEO_COMPRESS_ENDPOINT = '/api/common/video/compress'
@@ -110,16 +111,19 @@ const readVideoResponseText = (blob: Blob): Promise<string> => {
 export const getVideoCompressServerConfig = async (signal?: AbortSignal): Promise<VideoCompressServerConfig> => {
   try {
     const response = await axios.get(VIDEO_COMPRESS_CONFIG_ENDPOINT, { timeout: 5000, signal })
+    const code = response.data?.code
+    if (code !== undefined && readApiCode(code) !== 200) return { ...DEFAULT_SERVER_CONFIG }
     const payload = response.data?.data || response.data || {}
+    const crf = typeof payload.crf === 'string' && /^\d{1,2}$/.test(payload.crf) ? Number(payload.crf) : payload.crf
     return {
-      available: Boolean(payload.available),
+      available: [true, 1, '1', 'true'].includes(payload.available),
       maxSizeMB: Number(payload.maxSizeMB || DEFAULT_SERVER_CONFIG.maxSizeMB),
       outputFormat: String(payload.outputFormat || DEFAULT_SERVER_CONFIG.outputFormat),
       videoCodec: String(payload.videoCodec || DEFAULT_SERVER_CONFIG.videoCodec),
       audioCodec: String(payload.audioCodec || DEFAULT_SERVER_CONFIG.audioCodec),
       maxResolution: Number(payload.maxResolution || DEFAULT_SERVER_CONFIG.maxResolution),
       maxFrameRate: Number(payload.maxFrameRate || DEFAULT_SERVER_CONFIG.maxFrameRate),
-      crf: Number(payload.crf || DEFAULT_SERVER_CONFIG.crf),
+      crf: Number.isInteger(crf) && crf >= 0 && crf <= 51 ? crf : DEFAULT_SERVER_CONFIG.crf,
       audioBitrate: String(payload.audioBitrate || DEFAULT_SERVER_CONFIG.audioBitrate),
       concurrency: Number(payload.concurrency || DEFAULT_SERVER_CONFIG.concurrency),
       defaultSpeed: payload.defaultSpeed === 'balanced' ? 'balanced' : 'fast',

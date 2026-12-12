@@ -159,6 +159,7 @@
                   min="0"
                   max="100"
                   step="1"
+                  aria-label="原图与抠图结果分界比例"
                   class="compare-range-input"
                 />
               </div>
@@ -219,7 +220,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useRoute } from 'vue-router'
 import ToolsRecommend from '@/components/Common/ToolsRecommend.vue'
@@ -293,13 +294,12 @@ const route = useRoute()
 const selectedModeId = ref<MattingModeOption['id']>('universal')
 const currentImage = ref('')
 const processedImageUrl = ref('')
-const isProcessing = ref(false)
+const activeRequest = shallowRef<AbortController | null>(null)
+const isProcessing = computed(() => activeRequest.value !== null)
 const isDragging = ref(false)
 const compareRatio = ref(50)
 const fileInputRef = ref<HTMLInputElement | null>(null)
 const selectedFile = ref<File | null>(null)
-const currentImageObjectUrl = ref('')
-const processedImageObjectUrl = ref('')
 const compareWrapRef = ref<HTMLElement | null>(null)
 const comparePointerId = ref<number | null>(null)
 const isCompareDragging = ref(false)
@@ -406,10 +406,10 @@ const revokeObjectUrl = (url: string) => {
  */
 const resetCurrentImage = () => {
   stopCompareDragging()
-  revokeObjectUrl(currentImageObjectUrl.value)
-  revokeObjectUrl(processedImageObjectUrl.value)
-  currentImageObjectUrl.value = ''
-  processedImageObjectUrl.value = ''
+  activeRequest.value?.abort()
+  activeRequest.value = null
+  revokeObjectUrl(currentImage.value)
+  revokeObjectUrl(processedImageUrl.value)
   currentImage.value = ''
   processedImageUrl.value = ''
   selectedFile.value = null
@@ -457,15 +457,9 @@ const handleImageUpload = (file: File) => {
     return
   }
 
+  resetCurrentImage()
   selectedFile.value = file
-  revokeObjectUrl(currentImageObjectUrl.value)
-  currentImageObjectUrl.value = URL.createObjectURL(file)
-  currentImage.value = currentImageObjectUrl.value
-
-  revokeObjectUrl(processedImageObjectUrl.value)
-  processedImageObjectUrl.value = ''
-  processedImageUrl.value = ''
-  compareRatio.value = 50
+  currentImage.value = URL.createObjectURL(file)
 }
 
 /**
@@ -502,20 +496,22 @@ const startMatting = async () => {
     return
   }
 
-  isProcessing.value = true
+  if (activeRequest.value) return
+  const request = new AbortController()
+  activeRequest.value = request
   try {
-    const resultBlob = await requestMattingImage(selectedFile.value)
-
-    revokeObjectUrl(processedImageObjectUrl.value)
-    processedImageObjectUrl.value = URL.createObjectURL(resultBlob)
-    processedImageUrl.value = processedImageObjectUrl.value
+    const resultBlob = await requestMattingImage(selectedFile.value, { signal: request.signal })
+    if (activeRequest.value !== request) return
+    revokeObjectUrl(processedImageUrl.value)
+    processedImageUrl.value = URL.createObjectURL(resultBlob)
     compareRatio.value = 50
     ElMessage.success(`${activeMode.value.shortTitle}完成`)
   } catch (error) {
+    if (activeRequest.value !== request) return
     const message = error instanceof Error ? error.message : '抠图失败，请稍后重试'
     ElMessage.error(message)
   } finally {
-    isProcessing.value = false
+    if (activeRequest.value === request) activeRequest.value = null
   }
 }
 
@@ -547,10 +543,7 @@ onMounted(() => {
   warmupMattingProvider()
 })
 
-onBeforeUnmount(() => {
-  stopCompareDragging()
-  resetCurrentImage()
-})
+onBeforeUnmount(resetCurrentImage)
 </script>
 
 <style scoped>

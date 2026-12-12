@@ -48,20 +48,15 @@
         </div>
 
         <!-- 操作按钮区域 -->
-        <div class="flex justify-center gap-4">
-          <button @click="getNewWallpaper" :disabled="loading"
-            class="inline-flex items-center px-8 py-3 bg-red-500 hover:bg-red-600 text-white rounded-lg text-base transition-colors">
-            <div ref="refreshContainer" class="w-6 h-6 mr-2"></div>
+        <div class="flex flex-wrap justify-center gap-4">
+          <button type="button" @click="getNewWallpaper" :disabled="loading" :aria-busy="loading"
+            class="inline-flex items-center justify-center px-6 py-3 bg-brand hover:bg-brand-hover text-white rounded-lg text-base disabled:opacity-60">
+            <Refresh aria-hidden="true" class="w-6 h-6 mr-2" :class="{ 'motion-safe:animate-spin': loading }" />
             换一张
           </button>
-          <button @click="downloadWallpaper" :disabled="!wallpaperUrl || downloading"
-            class="inline-flex items-center px-8 py-3 bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-lg text-base transition-colors">
-            <svg xmlns="http://www.w3.org/2000/svg" class="w-6 h-6 mr-2" viewBox="0 0 24 24" fill="none"
-              stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
-              <polyline points="7 10 12 15 17 10"></polyline>
-              <line x1="12" y1="15" x2="12" y2="3"></line>
-            </svg>
+          <button type="button" @click="downloadWallpaper" :disabled="!wallpaperUrl || downloading" :aria-busy="downloading"
+            class="inline-flex items-center justify-center px-6 py-3 bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-lg text-base disabled:opacity-60">
+            <Download aria-hidden="true" class="w-6 h-6 mr-2" />
             下载壁纸
           </button>
         </div>
@@ -162,13 +157,12 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted } from '@vue/runtime-core'
+import { ref, onMounted, onBeforeUnmount } from 'vue'
+import { Refresh, Download } from '@element-plus/icons-vue'
+import { fetchWallpaper } from '@/services/wallpaper'
 import { useRoute } from 'vue-router'
 import ToolsRecommend from '@/components/Common/ToolsRecommend.vue'
 import { validateEncodedImageBlob } from '@/utils/imageFormatConversion'
-
-// 声明 lottie 类型，用于处理刷新按钮动画
-declare const lottie: any
 
 // 状态变量
 const wallpaperUrl = ref('')
@@ -184,75 +178,48 @@ const route = useRoute()
 const showToast = ref(false)
 const toastMessage = ref('')
 const toastType = ref('success')
-const refreshContainer = ref<HTMLElement | null>(null)
-let refreshAnimation: any = null
+let previewRequest: AbortController | undefined
+let downloadRequest: AbortController | undefined
+let disposed = false
+let toastTimer: number | undefined
 
-// 刷新按钮动画数据
-const refreshAnimationData = { "v": "5.6.5", "fr": 30, "ip": 0, "op": 60, "w": 32, "h": 32, "nm": "refresh-cw", "ddd": 0, "assets": [], "layers": [{ "ddd": 0, "ind": 1, "ty": 4, "nm": "refresh-cw", "sr": 1, "ks": { "o": { "a": 0, "k": 100, "ix": 11 }, "r": { "a": 1, "k": [{ "i": { "x": [0.7], "y": [1] }, "o": { "x": [0.7], "y": [0] }, "t": 0, "s": [0] }, { "i": { "x": [0.7], "y": [1] }, "o": { "x": [0.7], "y": [0] }, "t": 10, "s": [-20] }, { "i": { "x": [0.355], "y": [1] }, "o": { "x": [0.334], "y": [0] }, "t": 13, "s": [-20] }, { "t": 59, "s": [720] }], "ix": 10 }, "p": { "a": 0, "k": [16, 16, 0], "ix": 2 }, "a": { "a": 0, "k": [16, 16, 0], "ix": 1 }, "s": { "a": 0, "k": [100, 100, 100], "ix": 6 } }, "ao": 0, "shapes": [{ "ty": "gr", "it": [{ "ind": 0, "ty": "sh", "ix": 1, "ks": { "a": 0, "k": { "i": [[0, 0], [0, 0], [-3.5, 3.5], [-0.4, 1.3]], "o": [[0, 0], [3.5, 3.5], [0.9, -0.9], [0, 0]], "v": [[-11, 2.1], [-6.4, 6.5], [6.3, 6.5], [8.4, 3.1]], "c": false }, "ix": 2 }, "nm": "Path 1", "mn": "ADBE Vector Shape - Group", "hd": false }, { "ind": 1, "ty": "sh", "ix": 2, "ks": { "a": 0, "k": { "i": [[0, 0], [-4.7, -1.6], [-1, -0.9], [0, 0]], "o": [[1.7, -4.7], [1.3, 0.4], [0, 0], [0, 0]], "v": [[-8.5, -2.9], [3, -8.4], [6.4, -6.3], [11, -1.9]], "c": false }, "ix": 2 }, "nm": "Path 2", "mn": "ADBE Vector Shape - Group", "hd": false }, { "ty": "st", "c": { "a": 0, "k": [1, 1, 1, 1], "ix": 3 }, "o": { "a": 0, "k": 100, "ix": 4 }, "w": { "a": 0, "k": 2, "ix": 5 }, "lc": 2, "lj": 2, "bm": 0, "nm": "Stroke 1", "mn": "ADBE Vector Graphic - Stroke", "hd": false }, { "ty": "tr", "p": { "a": 0, "k": [16, 15.9], "ix": 2 }, "a": { "a": 0, "k": [0, 0], "ix": 1 }, "s": { "a": 0, "k": [100, 100], "ix": 3 }, "r": { "a": 0, "k": 0, "ix": 6 }, "o": { "a": 0, "k": 100, "ix": 7 }, "sk": { "a": 0, "k": 0, "ix": 4 }, "sa": { "a": 0, "k": 0, "ix": 5 }, "nm": "Transform" }], "nm": "arrow", "np": 4, "cix": 2, "bm": 0, "ix": 1, "mn": "ADBE Vector Group", "hd": false }], "ip": 0, "op": 60, "st": 0, "bm": 0 }], "markers": [] }
-
-onMounted(() => {
-  // 动态加载lottie-web
-  const script = document.createElement('script')
-  script.src = 'https://cdnjs.cloudflare.com/ajax/libs/lottie-web/5.12.2/lottie.min.js'
-  script.onload = () => {
-    // 初始化刷新动画
-    if (refreshContainer.value) {
-      refreshAnimation = lottie.loadAnimation({
-        container: refreshContainer.value,
-        renderer: 'svg',
-        loop: false,
-        autoplay: false,
-        animationData: refreshAnimationData
-      })
-    }
-  }
-  document.head.appendChild(script)
+/** 页面离开后终止查询和下载，避免旧页面迟到的响应触发保存。 */
+onBeforeUnmount(() => {
+  disposed = true
+  previewRequest?.abort()
+  downloadRequest?.abort()
+  window.clearTimeout(toastTimer)
 })
 
+/** 展示本次操作状态，新消息替换旧消息的关闭计时。 */
 const showMessage = (message: string, type: 'success' | 'error') => {
   toastMessage.value = message
   toastType.value = type
   showToast.value = true
-  setTimeout(() => {
+  window.clearTimeout(toastTimer)
+  toastTimer = window.setTimeout(() => {
     showToast.value = false
   }, 2000)
-}
-
-/** 兼容上游旧 HTTP 地址，在已确认支持 HTTPS 的素材域升级协议。 */
-const normalizeWallpaperUrl = (raw: unknown): string => {
-  if (typeof raw !== 'string' || !raw.trim()) throw new Error('壁纸地址缺失')
-  const image = new URL(raw)
-  if (image.protocol === 'http:' && image.host === 'www.wudada.online') image.protocol = 'https:'
-  if (image.protocol !== 'https:' || image.username || image.password) throw new Error('壁纸地址不可用')
-  return image.href
 }
 
 /** 请求新壁纸并校验响应，失败时保留仍可下载的上一张图片。 */
 const getNewWallpaper = async () => {
   if (loading.value) return
   const controller = new AbortController()
+  previewRequest = controller
   const timer = window.setTimeout(() => controller.abort(), 8000)
   try {
     loading.value = true
     previewError.value = ''
-    // 播放刷新动画
-    if (refreshAnimation) {
-      refreshAnimation.goToAndPlay(0, true)
-    }
-
-    const response = await fetch('https://www.wudada.online/Api/ScTp', { cache: 'no-store', signal: controller.signal })
-    if (!response.ok) throw new Error(`HTTP ${response.status}`)
-    const data = await response.json()
-    if (data?.code != null && Number(data.code) !== 200) {
-      throw new Error('壁纸接口返回业务错误')
-    }
-    wallpaperUrl.value = normalizeWallpaperUrl(typeof data === 'string' ? data : data?.imgurl || data?.url || data?.data)
+    wallpaperUrl.value = await fetchWallpaper(controller.signal)
   } catch (error) {
+    if (disposed) return
     previewError.value = controller.signal.aborted ? '获取壁纸超时，请点击换一张' : '获取壁纸失败，请点击换一张'
     if (wallpaperUrl.value) showMessage(previewError.value, 'error')
     console.error('获取壁纸错误:', error)
   } finally {
     window.clearTimeout(timer)
+    previewRequest = undefined
     loading.value = false
   }
 }
@@ -267,6 +234,7 @@ const handleImageError = () => {
 const downloadWallpaper = async () => {
   if (!wallpaperUrl.value || downloading.value) return
   const controller = new AbortController()
+  downloadRequest = controller
   const timer = window.setTimeout(() => controller.abort(), 20_000)
   downloading.value = true
   try {
@@ -276,6 +244,7 @@ const downloadWallpaper = async () => {
     const extension = wallpaperExtensions[blob.type]
     if (!extension) throw new Error('壁纸未返回可下载的图片')
     await validateEncodedImageBlob(blob, extension)
+    if (controller.signal.aborted) return
     const url = window.URL.createObjectURL(blob)
 
     const a = document.createElement('a')
@@ -288,34 +257,15 @@ const downloadWallpaper = async () => {
 
     showMessage('下载成功', 'success')
   } catch (error) {
+    if (disposed) return
     showMessage('下载失败，请稍后重试', 'error')
     console.error('下载错误:', error)
   } finally {
     window.clearTimeout(timer)
+    downloadRequest = undefined
     downloading.value = false
   }
 }
 
-// 组件挂载时获取第一张壁纸
-onMounted(() => {
-  getNewWallpaper()
-})
+onMounted(getNewWallpaper)
 </script>
-
-<style scoped>
-@keyframes ripple {
-  from {
-    transform: translate(-50%, -50%) scale(0);
-    opacity: 1;
-  }
-
-  to {
-    transform: translate(-50%, -50%) scale(2);
-    opacity: 0;
-  }
-}
-
-.animate-ripple {
-  animation: ripple 1s ease-out forwards;
-}
-</style>

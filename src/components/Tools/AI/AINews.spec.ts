@@ -7,6 +7,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import AINews from './AINews.vue'
+import { threeTaskSchedules } from '@/testing/taskSchedules'
 
 const runtime = vi.hoisted(() => ({ getNews: vi.fn(), error: vi.fn() }))
 vi.mock('element-plus', () => ({ ElMessage: { error: runtime.error } }))
@@ -55,6 +56,30 @@ afterEach(() => {
 })
 
 describe('资讯分类与请求反馈', () => {
+  it.each(threeTaskSchedules)('切换三类资讯后按 $order 完成，失败掩码 $mask，不跨分类发布', async ({ order, failed }) => {
+    const finish: Array<() => void> = []
+    for (let index = 0; index < 3; index++) {
+      runtime.getNews.mockImplementationOnce(() => new Promise((resolve, reject) => {
+        finish.push(() => failed[index] ? reject(new Error('上游错误')) : resolve([news('消息批次' + index)]))
+      }))
+    }
+    mountNews()
+    await selectCategory('AI资讯')
+    await selectCategory('IT之家')
+    expect(finish).toHaveLength(3)
+    let done = false
+    for (const index of order) {
+      finish[index]()
+      await flushPromises()
+      done ||= index === 2
+      expect(view!.text()).not.toMatch(/消息批次[01]/)
+      expect(view!.text().includes('消息批次2')).toBe(done && !failed[2])
+      expect(view!.text().includes('资讯加载失败')).toBe(done && failed[2])
+      expect(runtime.error).toHaveBeenCalledTimes(Number(done && failed[2]))
+    }
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
   it('首次加载后立即切换分类也会加载，不会因冷却清空列表后停住', async () => {
     mountNews()
     await flushPromises()

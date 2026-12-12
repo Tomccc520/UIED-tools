@@ -7,6 +7,8 @@
  * @createDate 2026-03-28
  */
 
+import { readApiCode } from './apiCode'
+
 export interface FrontendUserProfile {
   uid: string
   nickname: string
@@ -25,7 +27,7 @@ export interface FrontendUserProfile {
 }
 
 interface FrontendUserApiResponse<T> {
-  code?: number
+  code?: unknown
   msg?: string
   data?: T
 }
@@ -578,7 +580,7 @@ const buildFrontendUserApiError = (message: string, code?: number): FrontendUser
  */
 const parseFrontendUserApiResponse = <T>(payload: unknown): T => {
   const responsePayload = (payload || {}) as FrontendUserApiResponse<T>
-  const code = Number(responsePayload.code || 0)
+  const code = readApiCode(responsePayload.code)
   if (code !== 200) {
     throw buildFrontendUserApiError(String(responsePayload.msg || '请求失败，请稍后重试'), code)
   }

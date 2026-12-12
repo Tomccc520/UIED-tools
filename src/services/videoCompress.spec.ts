@@ -11,6 +11,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import axios from 'axios'
 import {
   compressVideoWithServer,
+  getVideoCompressServerConfig,
   parseVideoCompressBoolean,
   parseVideoCompressFileName,
   VIDEO_COMPRESS_REQUEST_TIMEOUT_MS
@@ -86,4 +87,21 @@ describe('视频压缩接口响应解析', () => {
     vi.spyOn(axios, 'post').mockResolvedValue({ data: blob, headers: { 'content-type': type } })
     await expect(compressVideoWithServer(new File(['source'], 'sample.mp4'))).rejects.toThrow('未返回有效视频')
   })
+})
+
+it('属性｜只有明确声明可用且业务成功才允许服务端转码，合法 CRF 全范围保留，异常参数回退默认值', async () => {
+  const get = vi.spyOn(axios, 'get')
+  for (const code of [200, '200', undefined, 500, [200]]) {
+    for (const available of [true, false, 'true', 'false', '0', 0, 1, '1', null, [true]]) {
+      get.mockResolvedValueOnce({ data: { code, data: { available, crf: 26 } } })
+      const ok = code === undefined || code === 200 || code === '200'
+      const enabled = available === true || available === 1 || available === '1' || available === 'true'
+      expect((await getVideoCompressServerConfig()).available, JSON.stringify({ available, code })).toBe(ok && enabled)
+    }
+  }
+  for (const crf of [...Array.from({ length: 52 }, (_, i) => i), '7', '', -1, 52, 1.2, [5], 'x', null]) {
+    get.mockResolvedValueOnce({ data: { crf, available: true } })
+    const expected = typeof crf === 'number' && Number.isInteger(crf) && crf >= 0 && crf <= 51 ? crf : crf === '7' ? 7 : 26
+    expect((await getVideoCompressServerConfig()).crf).toBe(expected)
+  }
 })

@@ -12,6 +12,7 @@ import { validateEncodedImageBlob } from '@/utils/imageFormatConversion'
 export type MattingProviderId = 'aliyun' | 'koukoutu'
 
 export interface RequestMattingOptions {
+  signal?: AbortSignal
   timeoutMs?: number
   endpoint?: string
   provider?: MattingProviderId
@@ -192,9 +193,13 @@ export const requestMattingImage = async (
   const providerConfigTimeoutMs =
     options.providerConfigTimeoutMs ?? DEFAULT_PROVIDER_CONFIG_TIMEOUT_MS
   const controller = new AbortController()
+  /** 外部切换文件或离开页面时只取消本次图片请求，保留可复用的渠道配置查询。 */
+  const cancel = () => controller.abort()
+  options.signal?.addEventListener('abort', cancel, { once: true })
   const timer = window.setTimeout(() => controller.abort(), timeoutMs)
 
   try {
+    if (options.signal?.aborted) throw new DOMException('已取消', 'AbortError')
     const provider =
       normalizeProviderId(options.provider) ||
       (await getCurrentMattingProvider({
@@ -202,6 +207,7 @@ export const requestMattingImage = async (
         timeoutMs: providerConfigTimeoutMs
       }))
 
+    if (controller.signal.aborted) throw new DOMException('已取消', 'AbortError')
     const formData = new FormData()
     formData.append('file', file)
     if (provider) {
@@ -224,8 +230,10 @@ export const requestMattingImage = async (
     } catch {
       throw new Error('抠图服务未返回有效图片，请稍后重试')
     }
+    if (controller.signal.aborted) throw new DOMException('已取消', 'AbortError')
     return image
   } catch (error) {
+    if (options.signal?.aborted) throw new DOMException('已取消', 'AbortError')
     if (error instanceof DOMException && error.name === 'AbortError') {
       throw new Error('抠图请求超时，请稍后重试或更换更小的图片')
     }
@@ -237,6 +245,7 @@ export const requestMattingImage = async (
     }
     throw new Error('抠图失败，请稍后重试')
   } finally {
+    options.signal?.removeEventListener('abort', cancel)
     window.clearTimeout(timer)
   }
 }

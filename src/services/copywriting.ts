@@ -5,6 +5,8 @@
  * @createDate 2026-08-30
  */
 
+import { readApiCode } from './apiCode'
+
 export type CopywritingKind =
   | 'yiyan'
   | 'kfc'
@@ -49,7 +51,7 @@ const extractCopywritingResult = (payload: unknown): CopywritingTextResult => {
   }
 
   const record = payload as Record<string, any>
-  if (record.code !== undefined && record.code !== 200 && record.code !== '200') {
+  if (record.code !== undefined && readApiCode(record.code) !== 200) {
     throw new Error(typeof record.msg === 'string' && record.msg.trim() ? record.msg.trim() : '文案服务暂不可用')
   }
   const source = record.data && typeof record.data === 'object' ? record.data : record
