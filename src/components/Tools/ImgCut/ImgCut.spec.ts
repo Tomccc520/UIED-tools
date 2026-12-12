@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent } from 'vue'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import ImgCut from './ImgCut.vue'
+import { threeTaskSchedules } from '@/testing/taskSchedules'
 
 const messages = vi.hoisted(() => ({ error: vi.fn(), success: vi.fn() }))
 const zipMock = vi.hoisted(() => ({ generate: vi.fn() }))
@@ -124,6 +125,26 @@ afterEach(() => {
 })
 
 describe('九宫格切图读取与清理', () => {
+  it.each(threeTaskSchedules)('解码 $order 失败掩码 $mask 时切片、画布和错误归属最后一张图', async ({ order, failed }) => {
+    mountPage()
+    const callbacks = []
+    for (let i = 0; i < 3; i++) {
+      await upload(i + '.png')
+      const image = await finishRead(readers[i])
+      callbacks.push(failed[i] ? image.onerror! : image.onload!)
+    }
+    let done = false
+    for (const index of order) {
+      callbacks[index]()
+      await flushPromises()
+      done ||= index === 2
+      const count = done && !failed[2] ? 9 : 0
+      expect(drawImage).toHaveBeenCalledTimes(count)
+      expect(previewSources().map(src => atob(src.split(',')[1]))).toEqual(Array(count).fill('data:2.png'))
+      expect(messages.error).toHaveBeenCalledTimes(Number(done && failed[2]))
+    }
+  })
+
   it('先选 A 后选 B，A 的迟到解码不能把 B 的切片改回 A', async () => {
     mountPage()
     await upload('A.png')

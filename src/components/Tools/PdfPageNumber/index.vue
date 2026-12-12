@@ -22,7 +22,7 @@
             class="pdf-upload-area relative border-2 border-dashed rounded-xl min-h-[240px] flex flex-col items-center justify-center transition-all duration-300"
             :class="isDragging ? 'border-brand bg-brand-soft scale-[1.02]' : 'border-gray-200 hover:border-brand hover:bg-gray-50'"
             @drop.prevent="handleDrop" @dragover.prevent="isDragging = true" @dragleave.prevent="isDragging = false">
-            <input ref="fileInputRef" type="file" aria-label="选择 PDF 文件" accept=".pdf,application/pdf"
+            <input type="file" aria-label="选择 PDF 文件" accept=".pdf,application/pdf"
               class="absolute inset-0 w-full h-full opacity-0 cursor-pointer" @change="handleFileInputChange" />
 
             <div class="text-center px-4">
@@ -42,25 +42,20 @@
           <!-- 预览区域 -->
           <div
             class="pdf-editor-main flex-1 bg-gray-50 rounded-xl p-4 flex flex-col items-center justify-center min-h-[400px] relative overflow-hidden border border-gray-100">
-            <div v-if="rendering" class="absolute inset-0 flex items-center justify-center bg-gray-50 z-10">
+            <div v-if="rendering" role="status" aria-label="正在渲染 PDF" class="absolute inset-0 flex items-center justify-center bg-gray-50 z-10">
               <div class="animate-spin rounded-full h-8 w-8 border-b-2 border-brand"></div>
             </div>
-            <div class="relative shadow-lg max-w-full bg-white transition-all duration-300">
-              <canvas ref="pdfPreviewCanvas" class="max-w-full h-auto block"></canvas>
-              <!-- 页码预览层 -->
-              <div class="absolute inset-0 pointer-events-none font-sans"
-                :style="{ fontSize: (settings.fontSize * previewScale) + 'px' }">
-                <div class="absolute" :style="pageNumberStyle">
-                  {{ previewText }}
-                </div>
-              </div>
+            <p v-if="previewError" role="alert" class="text-center text-sm text-red-600">{{ previewError }}</p>
+            <div v-show="!previewError" class="relative shadow-lg max-w-full bg-white">
+              <canvas ref="pdfPreviewCanvas" aria-label="PDF 页面预览" class="max-w-full h-auto block"></canvas>
+              <canvas ref="numberPreviewCanvas" aria-label="页码预览" class="absolute inset-0 w-full h-full pointer-events-none"></canvas>
             </div>
 
-            <div class="mt-6 flex gap-4 items-center pdf-pagination">
-              <button @click="changePage(-1)" :disabled="currentPage <= 1"
+            <div v-if="totalPages" class="mt-6 flex gap-4 items-center pdf-pagination">
+              <button @click="changePage(-1)" :disabled="rendering || currentPage <= 1"
                 class="px-3 py-1 bg-white border rounded hover:bg-gray-50 disabled:opacity-50 text-sm">上一页</button>
               <span class="text-sm text-gray-600 font-medium">第 {{ currentPage }} / {{ totalPages }} 页</span>
-              <button @click="changePage(1)" :disabled="currentPage >= totalPages"
+              <button @click="changePage(1)" :disabled="rendering || currentPage >= totalPages"
                 class="px-3 py-1 bg-white border rounded hover:bg-gray-50 disabled:opacity-50 text-sm">下一页</button>
             </div>
           </div>
@@ -89,32 +84,32 @@
                 </div>
 
                 <div>
-                  <label class="block text-sm font-medium text-gray-700 mb-2">字体大小 ({{ settings.fontSize }}px)</label>
+                  <label class="block text-sm font-medium text-gray-700 mb-2">字体大小 ({{ settings.fontSize }} pt)</label>
                   <el-slider v-model="settings.fontSize" :min="8" :max="72" />
                 </div>
 
                 <div>
-                  <label class="block text-sm font-medium text-gray-700 mb-2">边距 ({{ settings.margin }}px)</label>
+                  <label class="block text-sm font-medium text-gray-700 mb-2">边距 ({{ settings.margin }} pt)</label>
                   <el-slider v-model="settings.margin" :min="0" :max="100" />
                 </div>
 
                 <div>
                   <label class="block text-sm font-medium text-gray-700 mb-2">页码格式</label>
                   <el-radio-group v-model="settings.format" class="flex flex-col gap-2">
-                    <el-radio label="number">1</el-radio>
-                    <el-radio label="dash">- 1 -</el-radio>
-                    <el-radio label="page">Page 1</el-radio>
-                    <el-radio label="fraction">1 / n</el-radio>
+                    <el-radio :value="'number'">1</el-radio>
+                    <el-radio :value="'dash'">- 1 -</el-radio>
+                    <el-radio :value="'page'">Page 1</el-radio>
+                    <el-radio :value="'fraction'">1 / n</el-radio>
                   </el-radio-group>
                 </div>
               </div>
             </div>
 
             <div class="space-y-3">
-              <el-button type="primary" class="w-full !h-10 text-base" :loading="processing" @click="addPageNumbers">
+              <el-button type="primary" class="w-full !h-10 text-base" :loading="processing" :disabled="rendering || !!previewError || !totalPages" @click="addPageNumbers">
                 添加页码并下载
               </el-button>
-              <el-button class="w-full !h-10" @click="clearFile">
+              <el-button class="w-full !h-10" :disabled="processing" @click="clearFile">
                 重新上传
               </el-button>
             </div>
@@ -183,10 +178,13 @@
 
 <script setup lang="ts">
 import '@/components/Tools/PdfCompress/pdfWorkspaceResponsive.css'
-import { ref, shallowRef, reactive, computed, watch } from 'vue'
+import { ref, reactive, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { getPdfFileError, ensurePdfjsRuntime, ensurePdfLibRuntime } from '@/utils/pdf'
+import { getPdfFileError, getPdfVisiblePageBox, ensurePdfLibRuntime } from '@/utils/pdf'
+import { usePdfEditorPreview } from '@/composables/usePdfEditorPreview'
+import { downloadMediaBlob } from '@/utils/mediaArchive'
+import { formatPdfPageNumber, getPdfPageNumberAnchor, getPdfPageNumberPlacement } from '@/utils/pdfPageNumberLayout'
 import ToolsRecommend from '@/components/Common/ToolsRecommend.vue'
 import UsageGuide from '@/components/Common/UsageGuide.vue'
 
@@ -236,17 +234,12 @@ const faqs = [
 ]
 
 const maxFileSizeMB = 100
-const fileInputRef = ref<HTMLInputElement | null>(null)
 const isDragging = ref(false)
-const file = ref<File | null>(null)
 const processing = ref(false)
-const rendering = ref(false)
 const pdfPreviewCanvas = ref<HTMLCanvasElement | null>(null)
-// 保留 PDF.js 文档实例，避免深层响应式代理破坏其原生私有字段。
-const pdfDoc = shallowRef<any>(null)
-const currentPage = ref(1)
-const totalPages = ref(0)
-const previewScale = ref(1)
+const numberPreviewCanvas = ref<HTMLCanvasElement | null>(null)
+const { file, rendering, previewError, currentPage, totalPages, previewPage, previewScale, loadFile, changePage, clearFile } =
+  usePdfEditorPreview(pdfPreviewCanvas)
 
 const settings = reactive({
   position: 'bottomCenter',
@@ -256,41 +249,35 @@ const settings = reactive({
   margin: 20
 })
 
-const previewText = computed(() => {
-  const num = currentPage.value + settings.startNumber - 1
-  if (settings.format === 'dash') return `- ${num} -`
-  if (settings.format === 'page') return `Page ${num}`
-  if (settings.format === 'fraction') return `${num} / ${totalPages.value}`
-  return `${num}`
-})
+/** 允许输入框暂时留空，预览和导出都按同一个可用的起始页码计算。 */
+function resolveStartNumber(start: number, pages: number) {
+  return start >= 1 && Number.isSafeInteger(start) && Number.isSafeInteger(start + pages - 1) ? start : 1
+}
 
-const pageNumberStyle = computed(() => {
-  const margin = settings.margin * previewScale.value
-  const style: any = {
-    position: 'absolute',
-    color: '#000',
-    lineHeight: 1,
-  }
-
-  // Vertical
-  if (settings.position.startsWith('top')) {
-    style.top = `${margin}px`
-  } else {
-    style.bottom = `${margin}px`
-  }
-
-  // Horizontal
-  if (settings.position.endsWith('Left')) {
-    style.left = `${margin}px`
-  } else if (settings.position.endsWith('Right')) {
-    style.right = `${margin}px`
-  } else {
-    style.left = '50%'
-    style.transform = 'translateX(-50%)'
-  }
-
-  return style
-})
+/** 在随 PDF 同比例缩放的透明画布绘制页码，保持手机与桌面的相对位置一致。 */
+function drawNumberPreview() {
+  const base = pdfPreviewCanvas.value
+  const canvas = numberPreviewCanvas.value
+  if (!base || !canvas || !previewPage.value || !totalPages.value) return
+  canvas.width = base.width
+  canvas.height = base.height
+  const context = canvas.getContext('2d')
+  if (!context) return
+  const start = resolveStartNumber(settings.startNumber, totalPages.value)
+  const text = formatPdfPageNumber(settings.format, start + (currentPage.value - 1), totalPages.value)
+  const fontSize = settings.fontSize * previewScale.value
+  context.font = `${fontSize}px Arial, sans-serif`
+  context.textBaseline = 'alphabetic'
+  context.fillStyle = '#000'
+  const metrics = context.measureText(text)
+  const { x, y } = getPdfPageNumberAnchor(canvas.width, canvas.height, settings.position, settings.margin * previewScale.value, {
+    width: metrics.width,
+    ascent: metrics.fontBoundingBoxAscent ?? fontSize * 0.72,
+    descent: metrics.fontBoundingBoxDescent ?? fontSize * 0.22
+  })
+  context.fillText(text, x, canvas.height - y)
+}
+watch([settings, previewPage, totalPages], drawNumberPreview, { flush: 'post' })
 
 const guideSteps = [
   { title: '上传PDF文件', description: '点击上传区域或直接拖拽PDF文件到指定区域，文件大小限制为100MB。' },
@@ -303,6 +290,7 @@ const guideNotes = [
   '如果页面已有页码，新页码将覆盖在原有内容之上（如果位置重叠）。'
 ]
 
+/** 校验拖入的 PDF，通过公用预览流程加载文件。 */
 const handleDrop = (e: DragEvent) => {
   isDragging.value = false
   const droppedFiles = e.dataTransfer?.files
@@ -313,10 +301,11 @@ const handleDrop = (e: DragEvent) => {
       ElMessage.error(err)
       return
     }
-    handleFile(droppedFile)
+    void loadFile(droppedFile)
   }
 }
 
+/** 校验文件选择器中的 PDF，并清空输入以允许重新选择同一文件。 */
 const handleFileInputChange = (e: Event) => {
   const target = e.target as HTMLInputElement
   if (target.files && target.files.length > 0) {
@@ -325,155 +314,42 @@ const handleFileInputChange = (e: Event) => {
     if (err) {
       ElMessage.error(err)
     } else {
-      handleFile(pickedFile)
+      void loadFile(pickedFile)
     }
     target.value = ''
   }
 }
 
-const handleFile = async (f: File) => {
-  file.value = f
-  currentPage.value = 1
-  await loadPdfPreview(f)
-}
-
-/**
- * 加载PDF预览并初始化页数
- * @param f 选择的PDF文件
- */
-const loadPdfPreview = async (f: File) => {
-  rendering.value = true
-  try {
-    const pdfjsLib = await ensurePdfjsRuntime()
-    const arrayBuffer = await f.arrayBuffer()
-    pdfDoc.value = await pdfjsLib.getDocument(arrayBuffer).promise
-    totalPages.value = pdfDoc.value.numPages
-    await renderPage(currentPage.value)
-  } catch (error) {
-    console.error(error)
-    ElMessage.error('PDF加载失败')
-  } finally {
-    rendering.value = false
-  }
-}
-
-/**
- * 渲染指定页的预览画面
- * @param pageNum 页码（从1开始）
- */
-const renderPage = async (pageNum: number) => {
-  if (!pdfDoc.value || !pdfPreviewCanvas.value) return
-
-  const page = await pdfDoc.value.getPage(pageNum)
-  const viewport = page.getViewport({ scale: 1.0 })
-
-  const maxWidth = 600
-  const scale = maxWidth / viewport.width
-  previewScale.value = scale
-
-  const scaledViewport = page.getViewport({ scale })
-
-  pdfPreviewCanvas.value.width = scaledViewport.width
-  pdfPreviewCanvas.value.height = scaledViewport.height
-
-  const context = pdfPreviewCanvas.value.getContext('2d')
-  if (context) {
-    await page.render({
-      canvasContext: context,
-      viewport: scaledViewport
-    }).promise
-  }
-}
-
-/**
- * 切换预览页
- * @param delta 相对页码偏移（-1/1）
- */
-const changePage = async (delta: number) => {
-  const newPage = currentPage.value + delta
-  if (newPage >= 1 && newPage <= totalPages.value) {
-    currentPage.value = newPage
-    await renderPage(newPage)
-  }
-}
-
-const clearFile = () => {
-  file.value = null
-  pdfDoc.value = null
-  if (fileInputRef.value) {
-    fileInputRef.value.value = ''
-  }
-}
-
-/**
- * 为PDF所有页面添加页码并下载
- */
-const addPageNumbers = async () => {
-  if (!file.value) return
-
+/** 按本次文件和设置快照导出页码，离开页面后忽略还未完成的文件。 */
+async function addPageNumbers() {
+  const sourceFile = file.value
+  if (!sourceFile || processing.value || rendering.value || previewError.value || !totalPages.value) return
+  const options = { ...settings }
   processing.value = true
   try {
-    const { PDFDocument, StandardFonts, rgb } = await ensurePdfLibRuntime()
-    const arrayBuffer = await file.value.arrayBuffer()
-    const pdfDoc = await PDFDocument.load(arrayBuffer)
-    const helveticaFont = await pdfDoc.embedFont(StandardFonts.Helvetica)
-    const pages = pdfDoc.getPages()
-    const totalPages = pages.length
-
-    for (let i = 0; i < totalPages; i++) {
-      const page = pages[i]
-      const { width, height } = page.getSize()
-      const pageNum = i + settings.startNumber
-
-      let text = `${pageNum}`
-      if (settings.format === 'dash') text = `- ${pageNum} -`
-      else if (settings.format === 'page') text = `Page ${pageNum}`
-      else if (settings.format === 'fraction') text = `${pageNum} / ${totalPages}`
-
-      const textWidth = helveticaFont.widthOfTextAtSize(text, settings.fontSize)
-      const textHeight = helveticaFont.heightAtSize(settings.fontSize)
-
-      let x = 0, y = 0
-      const margin = settings.margin
-
-      // Calculate X position
-      if (settings.position.includes('Center')) {
-        x = width / 2 - textWidth / 2
-      } else if (settings.position.includes('Left')) {
-        x = margin
-      } else if (settings.position.includes('Right')) {
-        x = width - textWidth - margin
-      }
-
-      // Calculate Y position
-      if (settings.position.includes('bottom')) {
-        y = margin
-      } else if (settings.position.includes('top')) {
-        y = height - textHeight - margin
-      }
-
-      page.drawText(text, {
-        x,
-        y,
-        size: settings.fontSize,
-        font: helveticaFont,
-        color: rgb(0, 0, 0),
+    const { PDFDocument, StandardFonts, degrees, rgb } = await ensurePdfLibRuntime()
+    if (file.value !== sourceFile) return
+    const pdf = await PDFDocument.load(await sourceFile.arrayBuffer())
+    if (file.value !== sourceFile) return
+    const font = await pdf.embedFont(StandardFonts.Helvetica)
+    const pages = pdf.getPages()
+    const start = resolveStartNumber(options.startNumber, pages.length)
+    const ascent = font.heightAtSize(options.fontSize, { descender: false })
+    const descent = font.heightAtSize(options.fontSize) - ascent
+    for (const [index, page] of pages.entries()) {
+      const text = formatPdfPageNumber(options.format, index + start, pages.length)
+      const { x, y, angle } = getPdfPageNumberPlacement(getPdfVisiblePageBox(page), page.getRotation().angle, options.position, options.margin, {
+        width: font.widthOfTextAtSize(text, options.fontSize), ascent, descent
       })
+      page.drawText(text, { x, y, size: options.fontSize, font, rotate: degrees(angle), color: rgb(0, 0, 0) })
     }
 
-    const pdfBytes = await pdfDoc.save()
-    const blob = new Blob([pdfBytes as BlobPart], { type: 'application/pdf' })
-    const url = URL.createObjectURL(blob)
-    const link = document.createElement('a')
-    link.href = url
-    link.download = `numbered_${file.value.name}`
-    link.click()
-    URL.revokeObjectURL(url)
-
+    const bytes = await pdf.save()
+    if (file.value !== sourceFile) return
+    downloadMediaBlob(new Blob([bytes as BlobPart], { type: 'application/pdf' }), `numbered_${sourceFile.name}`)
     ElMessage.success('添加页码成功')
-  } catch (error) {
-    console.error(error)
-    ElMessage.error('添加页码失败，请重试')
+  } catch {
+    if (file.value === sourceFile) ElMessage.error('添加页码失败，请重试')
   } finally {
     processing.value = false
   }

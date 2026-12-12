@@ -5,6 +5,7 @@
  * @author UIED技术团队
  * @createDate 2026-10-18
  */
+import { imageFileNames } from './imageFileNames.ts'
 
 export const IMAGE_OUTPUT_MIME_TYPES = {
   jpg: 'image/jpeg',
@@ -49,16 +50,5 @@ export const encodeImageCanvas = async (canvas: HTMLCanvasElement, format: strin
 }
 
 /** 为转换结果生成唯一下载名：仅移除最后扩展名，对重复名称、跨格式及已有编号碰撞逐一编号。 */
-export const createConvertedImageNames = (files: { name: string; format: ImageOutputFormat }[]): string[] => {
-  const usedNames = new Set<string>()
-  return files.map(({ name, format }) => {
-    const safeName = name.replace(/[\\/\x00-\x1f]/g, '_') || 'image'
-    const dot = safeName.lastIndexOf('.')
-    const stem = dot > 0 ? safeName.slice(0, dot) : safeName
-    let outputName = `${stem}.${format}`
-    let suffix = 2
-    while (usedNames.has(outputName.toLowerCase())) outputName = `${stem} (${suffix++}).${format}`
-    usedNames.add(outputName.toLowerCase())
-    return outputName
-  })
-}
+export const createConvertedImageNames = (files: { name: string; format: ImageOutputFormat }[]): string[] =>
+  imageFileNames(files, '', file => file.format)

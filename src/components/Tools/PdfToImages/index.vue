@@ -22,34 +22,19 @@
           <p class="text-gray-500 text-sm mt-6">{{ info.subtitle }}</p>
         </div>
 
-        <!-- 更新上传区域样式 -->
-        <div v-if="files.length === 0">
-          <div
-            class="pdf-upload-area relative border border-dashed rounded-lg min-h-[200px] flex flex-col items-center justify-center transition-colors duration-200 bg-white hover:border-brand"
-            :class="isDragging ? 'border-brand bg-brand-soft' : 'border-gray-200'" @dragover.prevent="handleDragover"
-            @dragleave.prevent="handleDragleave" @drop.prevent="handleDrop" @click="triggerFileInput" role="button" tabindex="0"
-            @keydown.enter.prevent="triggerFileInput" @keydown.space.prevent="triggerFileInput"
-            aria-label="选择 PDF 文件">
-            <input ref="fileInput" type="file" aria-label="选择 PDF 文件" multiple accept="application/pdf" class="hidden"
-              @change="handleFileChange" />
-            <div class="text-center px-4">
-              <div class="w-8 h-8 mb-2 mx-auto">
-                <svg class="w-full h-full text-gray-300" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"
-                    d="M12 6v6m0 0v6m0-6h6m-6 0H6" />
-                </svg>
-              </div>
-              <div class="text-sm font-medium text-gray-600 mb-1">点击或拖拽PDF文件到这里</div>
-              <p class="text-xs text-gray-400">支持批量上传，单个文件限制 500MB</p>
-              <p class="text-xs text-gray-400 mt-1">仅支持 PDF 格式，页数不超过 1000 页</p>
-            </div>
-          </div>
-        </div>
+        <FileUploadZone
+          title="选择或拖入 PDF"
+          description="批量转成 PNG，每份 PDF 单独打包"
+          :hint="`每批最多 ${MAX_FILES} 份，单份 ${MAX_FILE_MB} MB、${MAX_PAGES} 页以内`"
+          aria-label="选择 PDF 文件"
+          accept="application/pdf,.pdf" multiple :size="files.length ? 'compact' : 'default'"
+          :disabled="converting" @files="addFiles"
+        />
 
         <!-- 文件列表和选项 -->
         <template v-if="files.length > 0">
           <!-- 文件列表 -->
-          <div class="mb-6">
+          <div class="mt-6 mb-6">
             <div class="flex justify-between items-center mb-4 pdf-file-summary">
               <div class="flex items-center gap-4">
                 <h2 class="text-lg font-medium">已选择的文件</h2>
@@ -116,13 +101,15 @@
 
           <!-- 转换按钮 -->
           <div class="text-center mb-8">
-            <button @click="startConversion" :disabled="converting"
+            <button type="button" @click="startConversion" :disabled="converting"
               class="bg-brand hover:bg-brand-hover text-white px-8 py-3 rounded-lg font-medium shadow-sm hover:shadow disabled:opacity-50 disabled:cursor-not-allowed transition-all">
               <span class="flex items-center justify-center">
-                <span class="mr-2">{{ converting ? '⚙️' : '✨' }}</span>
-                {{ converting ? '转换中...' : '开始转换' }}
+                {{ converting ? '转换中…' : '开始转换' }}
               </span>
             </button>
+            <button v-if="converting" type="button" class="ml-3 px-4 py-3 rounded-lg border border-gray-200"
+              :disabled="cancelling" @click="cancelConversion">取消转换</button>
+            <p v-if="conversionStatus" class="mt-3 text-sm text-gray-600 break-words" role="status">{{ conversionStatus }}</p>
           </div>
         </template>
       </div>
@@ -241,13 +228,14 @@
 
 <script setup lang="ts">
 import '@/components/Tools/PdfCompress/pdfWorkspaceResponsive.css'
-import { ref, reactive } from '@vue/runtime-core'
+import { ref, onUnmounted } from 'vue'
 import { ElMessage } from 'element-plus'
-// @ts-ignore
-import JSZip from 'jszip'
 import { ensurePdfjsRuntime, getPdfFileError } from '@/utils/pdf'
-import { Document, Upload, Delete } from '@element-plus/icons-vue'
-import DetailHeader from '@/components/Layout/DetailHeader/DetailHeader.vue'
+import { formatFileSize } from '@/utils/file'
+import { encodeImageCanvas, createConvertedImageNames } from '@/utils/imageFormatConversion'
+import { buildMediaArchive, downloadMediaBlob } from '@/utils/mediaArchive'
+import FileUploadZone from '@/components/Common/FileUploadZone.vue'
+import type { RenderTask } from 'pdfjs-dist'
 import ToolsRecommend from '@/components/Common/ToolsRecommend.vue'
 import UsageGuide from '@/components/Common/UsageGuide.vue'
 import { useRoute } from 'vue-router'
@@ -257,15 +245,22 @@ const route = useRoute()
 /**
  * 组件配置信息
  */
-const info = reactive({
+const info = {
   title: "免费PDF转图片工具",
   subtitle: "在线将PDF文档转换为高清图片，支持批量处理，本地转换更安全"
-})
+}
 
 const files = ref<File[]>([])
 const quality = ref(150)
 const converting = ref(false)
-const fileInput = ref<HTMLInputElement | null>(null)
+const conversionStatus = ref('')
+const cancelling = ref(false)
+let activeConversion: AbortController | null = null
+let disposed = false
+const MAX_FILES = 10
+const MAX_FILE_MB = 500
+const MAX_PAGES = 1000
+const MAX_PAGE_PIXELS = 32_000_000
 
 const guideSteps = [
   { title: '上传PDF文件', description: '点击上传区域或直接拖拽PDF文件到指定区域，支持批量上传。' },
@@ -279,161 +274,159 @@ const guideNotes = [
   '转换后的图片格式为PNG。'
 ]
 
-// 触发文件选择
-const triggerFileInput = () => {
-  fileInput.value?.click()
-}
-
-// 处理文件选择
-const handleFileChange = (event: Event) => {
-  const input = event.target as HTMLInputElement
-  if (!input.files) return
-
-  const newFiles = Array.from(input.files)
-
-  // 验证文件
-  for (const file of newFiles) {
-    const err = getPdfFileError(file, 500)
-    if (err) {
-      ElMessage.error(`文件 ${file.name} ${err}`)
+/** 校验所有来源的文件，并保留选择次序，便于连续追加 PDF。 */
+function addFiles(incoming: File[]) {
+  if (converting.value) return
+  for (const file of incoming) {
+    const error = getPdfFileError(file, MAX_FILE_MB)
+    if (error) {
+      ElMessage.error(`文件「${file.name}」${error}`)
       continue
+    }
+    if (files.value.length >= MAX_FILES) {
+      ElMessage.warning(`每批最多选择 ${MAX_FILES} 份 PDF`)
+      break
     }
     files.value.push(file)
   }
-
-  // 清空input
-  input.value = ''
 }
 
-// 移除文件
-const removeFile = (index: number) => {
-  files.value.splice(index, 1)
+/** 从待转换队列移除指定项。 */
+function removeFile(index: number) {
+  if (!converting.value) files.value.splice(index, 1)
 }
 
-/** 快照本批次文件与 DPI，避免异步渲染期间的参数变化影响后续页面。 */
-const startConversion = async () => {
+/** 清空待转换文件和当前提示。 */
+function clearFiles() {
   if (converting.value) return
-  if (files.value.length === 0) {
-    ElMessage.warning('请先选择要转换的PDF文件')
-    return
-  }
+  files.value = []
+  conversionStatus.value = ''
+}
 
+/** 请求取消；PDF.js 会立即销毁当前文档和渲染任务。 */
+function cancelConversion() {
+  if (!activeConversion || cancelling.value) return
+  cancelling.value = true
+  conversionStatus.value = '正在取消转换…'
+  activeConversion.abort()
+}
+
+/** 逐份处理快照中的文件，保留先完成的下载，并继续处理损坏文件之后的文件。 */
+async function startConversion() {
+  if (converting.value || !files.value.length || disposed) return
   const selectedFiles = [...files.value]
   const selectedDpi = quality.value
+  const archiveNames = createConvertedImageNames(selectedFiles.map(file => ({ name: file.name, format: 'png' })))
+  const controller = new AbortController()
+  activeConversion = controller
+  const signal = controller.signal
+  let completed = 0
+  const failures: string[] = []
   converting.value = true
   try {
-    for (const file of selectedFiles) {
-      await convertPdfToImages(file, selectedDpi)
+    for (const [index, file] of selectedFiles.entries()) {
+      if (signal.aborted) break
+      const fileLabel = `文件 ${index + 1}/${selectedFiles.length}`
+      conversionStatus.value = `${fileLabel} · 正在读取`
+      try {
+        const zip = await convertPdfToImages(file, selectedDpi, signal, fileLabel)
+        if (signal.aborted) break
+        downloadMediaBlob(zip, `${archiveNames[index].slice(0, -4)}_转换结果.zip`)
+        completed++
+      } catch (error) {
+        if (signal.aborted) break
+        const reason = error instanceof Error && error.name === 'PasswordException' ? '文件有打开密码'
+          : error instanceof Error && error.name === 'PdfToImagesLimit' ? error.message
+            : '无法读取或渲染 PDF'
+        failures.push(`${file.name}（${reason}）`)
+      }
     }
-    ElMessage.success('转换完成')
-  } catch (error) {
-    console.error('转换失败:', error)
-    ElMessage.error('转换失败,请重试')
+    if (disposed) return
+    if (signal.aborted) {
+      conversionStatus.value = `已取消转换，已下载 ${completed} 份结果。`
+    } else if (failures.length) {
+      conversionStatus.value = `已下载 ${completed} 份。处理失败：${failures.join('、')}`
+    } else {
+      conversionStatus.value = `已转换并下载 ${completed} 份 PDF。`
+    }
   } finally {
+    activeConversion = null
     converting.value = false
+    cancelling.value = false
   }
 }
 
-/** 按本次启动时捕获的 DPI 转换所有页面，批次中不再读取可变质量设置。 */
-const convertPdfToImages = async (file: File, dpi: number) => {
-  const pdfjsLib = await ensurePdfjsRuntime()
-  const arrayBuffer = await file.arrayBuffer()
-  const pdf = await pdfjsLib.getDocument(arrayBuffer).promise
-  const zip = new JSZip()
+/** 用已知的输入限制描述浏览器无法安全渲染的页面或文档。 */
+function conversionLimit(message: string) {
+  const error = new Error(message)
+  error.name = 'PdfToImagesLimit'
+  return error
+}
 
-  for (let i = 1; i <= pdf.numPages; i++) {
-    const page = await pdf.getPage(i)
-    const viewport = page.getViewport({ scale: dpi / 72 }) // dpi转换为scale
+/** 逐页渲染并直接编码为 PNG Blob，结束时销毁当前文档和画布。 */
+async function convertPdfToImages(file: File, dpi: number, signal: AbortSignal, fileLabel: string) {
+  const runtime = await ensurePdfjsRuntime()
+  signal.throwIfAborted()
+  const bytes = await file.arrayBuffer()
+  signal.throwIfAborted()
+  const loadingTask = runtime.getDocument({ data: bytes })
+  let rendering: RenderTask | undefined
+  let destruction: Promise<void> | undefined
+  const canvas = document.createElement('canvas')
+  const entries: { name: string; blob: Blob }[] = []
 
-    const canvas = document.createElement('canvas')
-    const context = canvas.getContext('2d')
-    if (!context) continue
-
-    canvas.width = viewport.width
-    canvas.height = viewport.height
-
-    await page.render({
-      canvasContext: context,
-      viewport: viewport
-    }).promise
-
-    // 获取图片数据，统一使用PNG格式
-    const imgData = canvas.toDataURL('image/png')
-    const base64Data = imgData.replace('data:image/png;base64,', '')
-
-    // 添加到压缩包
-    zip.file(`${file.name}_第${i}页.png`, base64Data, { base64: true })
+  /** 停止当前绘制并关闭 PDF.js Worker，避免重复销毁。 */
+  function stopPdf() {
+    rendering?.cancel()
+    destruction ??= loadingTask.destroy().catch(() => undefined)
   }
-
-  // 生成并下载压缩包
-  const content = await zip.generateAsync({ type: 'blob' })
-  const link = document.createElement('a')
-  link.download = `${file.name}_转换结果.zip`
-  link.href = URL.createObjectURL(content)
-  link.click()
-  URL.revokeObjectURL(link.href)
-}
-
-/**
- * 格式化文件大小
- */
-const formatFileSize = (bytes: number) => {
-  if (!bytes) return '0 B'
-  const k = 1024
-  const sizes = ['B', 'KB', 'MB', 'GB']
-  const i = Math.floor(Math.log(bytes) / Math.log(k))
-  return (bytes / Math.pow(k, i)).toFixed(2) + ' ' + sizes[i]
-}
-
-/**
- * 清空文件列表
- */
-const clearFiles = () => {
-  files.value = []
-}
-
-// 添加拖拽状态
-const isDragging = ref(false)
-
-const handleDragover = (e: DragEvent) => {
-  e.preventDefault()
-  isDragging.value = true
-}
-
-const handleDragleave = (e: DragEvent) => {
-  e.preventDefault()
-  isDragging.value = false
-}
-
-// 在 script setup 部分添加 handleDrop 方法
-const handleDrop = (e: DragEvent) => {
-  e.preventDefault()
-  isDragging.value = false
-
-  const files = e.dataTransfer?.files
-  if (!files) return
-
-  Array.from(files).forEach(file => {
-    if (file.type === 'application/pdf') {
-      handleUpload(file)
+  signal.addEventListener('abort', stopPdf, { once: true })
+  try {
+    const pdf = await loadingTask.promise
+    if (!pdf.numPages) throw conversionLimit('没有可转换的页面')
+    if (pdf.numPages > MAX_PAGES) throw conversionLimit(`页数超过 ${MAX_PAGES} 页，请先拆分`)
+    const stem = file.name.replace(/\.pdf$/i, '').replace(/[\\/\x00-\x1f]/g, '_') || 'PDF'
+    for (let number = 1; number <= pdf.numPages; number++) {
+      signal.throwIfAborted()
+      conversionStatus.value = `${fileLabel} · 第 ${number}/${pdf.numPages} 页`
+      const page = await pdf.getPage(number)
+      signal.throwIfAborted()
+      try {
+        const viewport = page.getViewport({ scale: dpi / 72 })
+        const width = Math.ceil(viewport.width)
+        const height = Math.ceil(viewport.height)
+        if (!(width > 0 && height > 0 && width * height <= MAX_PAGE_PIXELS)) {
+          throw conversionLimit(`第 ${number} 页尺寸过大，请降低 DPI 或分割该页`)
+        }
+        canvas.width = width
+        canvas.height = height
+        const context = canvas.getContext('2d')
+        if (!context) throw new Error('无法创建图片画布')
+        rendering = page.render({ canvasContext: context, viewport })
+        await rendering.promise
+        signal.throwIfAborted()
+        entries.push({ name: `${stem}_第${number}页.png`, blob: await encodeImageCanvas(canvas, 'png', 1) })
+      } finally {
+        rendering = undefined
+        page.cleanup()
+        canvas.width = 1
+        canvas.height = 1
+      }
     }
-  })
+  } finally {
+    signal.removeEventListener('abort', stopPdf)
+    stopPdf()
+    await destruction
+  }
+  signal.throwIfAborted()
+  conversionStatus.value = `${fileLabel} · 正在打包 PNG`
+  return buildMediaArchive(entries)
 }
 
-// 添加 handleUpload 方法
-const handleUpload = (file: File) => {
-  if (files.value.length >= 10) {
-    ElMessage.warning('最多只能选择10个文件')
-    return
-  }
-
-  if (file.size > 500 * 1024 * 1024) {
-    ElMessage.warning(`文件 ${file.name} 超过500MB限制`)
-    return
-  }
-
-  files.value.push(file)
-}
+onUnmounted(() => {
+  disposed = true
+  activeConversion?.abort()
+})
 </script>
 
 <style scoped>

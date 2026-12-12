@@ -81,6 +81,7 @@ function buttons(label: string) { return view!.findAll('button').filter(button =
 /** 点击主操作并等待解码、Blob 签名校验及界面更新。 */
 async function clickButton(label: string) {
   await buttons(label)[0].trigger('click')
+  if (label === '下载全部') await vi.dynamicImportSettled()
   await flushPromises()
   await flushPromises()
 }
@@ -155,6 +156,7 @@ describe('图片格式转换的结果与配置隔离', () => {
     await clickButton('下载全部')
     expect(mocks.zipFile.mock.calls.map(call => call[0])).toEqual(['photo.png', 'photo (2).png'])
     expect(mocks.zipFile.mock.calls.map(call => call[1].type)).toEqual(['image/png', 'image/png'])
+    expect(mocks.zipGenerate).toHaveBeenCalledWith({ type: 'blob', compression: 'STORE', streamFiles: true })
     expect(fetch).not.toHaveBeenCalled()
   })
 

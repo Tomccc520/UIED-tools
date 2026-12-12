@@ -9,6 +9,7 @@ import { defineComponent, h } from 'vue'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import * as XLSX from 'xlsx'
 import CsvToExcel from './index.vue'
+import { threeTaskOrders } from '@/testing/taskSchedules'
 import ExcelToCsv from '../ExcelToCsv/index.vue'
 import ExcelToJson from '../ExcelToJson/index.vue'
 
@@ -119,6 +120,24 @@ function readBlobText(blob: Blob) {
 describe.each(tools)('$name 文件读取与结果归属', ({ component, extension, download, output, binary }) => {
   beforeEach(() => {
     view = mount(component, { global: { stubs: { ToolsRecommend: true, UsageGuide: true, ElButton: ButtonStub, ElInput: InputStub } } })
+  })
+
+  it('属性｜三次连续选择的所有完成顺序和迟到错误只允许最后一份表格更新预览', async () => {
+    for (const order of threeTaskOrders) {
+      const jobs = []
+      for (const marker of ['A', 'B', 'C']) {
+        await choose(marker, extension)
+        const reader = readers[readers.length - 1]
+        jobs.push({ marker, reader, load: reader.onload, error: reader.onerror })
+      }
+      for (const i of order) {
+        const { reader, marker, load, error } = jobs[i]
+        await complete(reader, marker, binary, load)
+        error?.()
+      }
+      expectCurrent('C', extension, binary)
+      expect(runtime.error).not.toHaveBeenCalled()
+    }
   })
 
   it('A、B 乱序完成时取消 A，只展示并导出 B 的真实内容', async () => {

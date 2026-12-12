@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent } from 'vue'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import ImageToGif from './ImageToGif.vue'
+import { threeTaskSchedules } from '@/testing/taskSchedules'
 
 const mocks = vi.hoisted(() => ({ finished: null as null | ((blob: Blob) => void), render: vi.fn(), options: vi.fn(), abort: vi.fn(), error: vi.fn() }))
 vi.mock('vue-router', () => ({ useRoute: () => ({ path: '/tools/image-to-gif' }) }))
@@ -111,6 +112,53 @@ beforeEach(() => {
 afterEach(() => { view?.unmount(); view = undefined; vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
 describe('图片合成 GIF 的上传解码顺序与清理', () => {
+  it.each(threeTaskSchedules)('解码 $order 失败掩码 $mask 按选择顺序保留成功帧，画布匹配首个成功帧', async ({ order, failed }) => {
+    const images = controlImageDecoding()
+    const names = ['a.png', 'b.png', 'c.png']
+    mountPage()
+    await uploadFiles(names)
+    const urls = images.map(image => image.src)
+    for (const index of order) {
+      const image = images[index]
+      image.width = 80 + index
+      image.height = 90 + index
+      if (failed[index]) image.onerror!()
+      else image.onload!()
+      await flushPromises()
+    }
+    const expected = names.filter((_, i) => !failed[i])
+    expect(view!.findAll('.image-gif-filename').map(item => item.text())).toEqual(expected)
+    const first = failed.indexOf(false)
+    if (first >= 0) {
+      expect(view!.text()).toContain('图片宽度 (' + (80 + first) + 'px)')
+      expect(view!.text()).toContain('图片高度 (' + (90 + first) + 'px)')
+    }
+    for (const [i, url] of urls.entries()) {
+      if (failed[i]) expect(URL.revokeObjectURL).toHaveBeenCalledWith(url)
+      else expect(URL.revokeObjectURL).not.toHaveBeenCalledWith(url)
+    }
+  })
+
+  it('画质十档逐档增加采样密度，修改任意一档都必须重新编码才能下载', async () => {
+    mountPage()
+    await uploadFiles(['sample.png'])
+    const quality = view!.findAllComponents({ name: 'ElSlider' })[1]
+    let previous = Infinity
+    for (let level = 1; level <= 10; level++) {
+      quality.vm.$emit('update:modelValue', level)
+      await flushPromises()
+      expect(findButton('下载GIF').attributes('disabled')).toBeDefined()
+      await findButton('预览GIF').trigger('click')
+      await flushPromises()
+      const step = mocks.options.mock.calls[level - 1][0].quality
+      expect(Number.isInteger(step) && step >= 1 && step <= 10 && step < previous).toBe(true)
+      previous = step
+      mocks.finished!(new Blob(['GIF89a'], { type: 'image/gif' }))
+      await flushPromises()
+      expect(findButton('下载GIF').attributes('disabled')).toBeUndefined()
+    }
+  })
+
   it('上传非图片时保留已有帧和 GIF 预览，并明确提示选择图片', async () => {
     await createPreview()
     const previewUrl = view!.get('img.max-w-full').attributes('src')

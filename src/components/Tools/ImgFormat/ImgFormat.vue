@@ -23,14 +23,14 @@
 import { ref, reactive, watch, onUnmounted } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import DetailHeader from '@/components/Layout/DetailHeader/DetailHeader.vue'
-import ToolDetail from '@/components/Layout/ToolDetail/ToolDetail.vue'
+import FileUploadZone from '@/components/Common/FileUploadZone.vue'
 import ToolsRecommend from '@/components/Common/ToolsRecommend.vue'
-import JSZip from 'jszip'
+import { buildMediaArchive, downloadMediaBlob } from '@/utils/mediaArchive'
 import { createConvertedImageNames, encodeImageCanvas, type ImageOutputFormat } from '@/utils/imageFormatConversion'
 
 // Get current route
 const route = useRoute()
+let disposed = false
 
 // 组件配置信息
 const info = reactive({
@@ -44,8 +44,8 @@ const config = reactive({
   height: 0,
   quality: 90,
   keepRatio: true,
-  keepTransparency: false,
-  outputFormat: 'jpg'
+  keepTransparency: true,
+  outputFormat: 'jpg' as ImageOutputFormat
 })
 
 // 在 script setup 顶部添加类型定义
@@ -54,23 +54,24 @@ interface UploadFile {
   name: string;
   size: number;
   uid: string;
-  url?: string;
-  raw?: File;
+  url: string;
+  raw: File;
 }
 
 // 修改 fileList 的类型声明
 const fileList = ref<UploadFile[]>([])
 
 // 状态管理
-const uploadedFiles = new Set() // 用于跟踪已上传的文件
 const isProcessing = ref(false) // 处理状态
-const isDragging = ref(false) // 拖拽状态
-const dataFileRef = ref() // 上传组件引用
+const conversionStatus = ref('')
+let nextFileId = 0
+let activeConversion: AbortController | null = null
+const MAX_FILES = 30
 const processedFiles = ref<Map<string, { blob: Blob, url: string, format: ImageOutputFormat }>>(new Map()) // 处理后的文件
 
 // 支持的格式
 const supportedFormats = {
-  input: ['jpg', 'jpeg', 'png', 'webp', 'bmp', 'tiff', 'gif'],
+  input: ['jpg', 'jpeg', 'png', 'webp', 'bmp', 'tiff', 'tif', 'gif'],
   output: ['jpg', 'png', 'webp']
 }
 
@@ -132,136 +133,67 @@ const faqs = [
   },
   {
     question: '对文件大小有限制吗？',
-    answer: '单个文件建议不超过 20MB，以确保最佳转换效果。如需处理更大文件，建议先进行压缩。'
+    answer: '单个文件最大 20 MB，每批最多 30 张。如需处理更大文件，建议先进行压缩。'
   }
 ]
 
-/**
- * 处理文件变更
- * @param uploadFile 上传的文件对象
- * @param uploadFiles 所有上传的文件列表
- */
-const handleChange = async (uploadFile: any, uploadFiles: any[]) => {
-  try {
-    // 如果文件已经在处理中，直接返回
-    if (uploadFile.status !== 'ready') {
-      return
+/** 点击或拖入统一入队，每张图片只创建一个原图预览地址。 */
+function addFiles(incoming: File[]) {
+  if (isProcessing.value || disposed) return
+  for (const raw of incoming) {
+    if (!validateFile(raw)) continue
+    if (fileList.value.length >= MAX_FILES) {
+      ElMessage.warning(`每批最多转换 ${MAX_FILES} 张图片`)
+      break
     }
-
-    // 确保获取到正确的文件对象
-    const file = uploadFile.raw
-    if (!file || !(file instanceof File)) {
-      console.error('无效的文件对象:', file)
-      return
-    }
-
-    // 验证文件
-    if (!validateFile(file)) {
-      const index = uploadFiles.findIndex(f => f.uid === uploadFile.uid)
-      if (index !== -1) {
-        uploadFiles.splice(index, 1)
-      }
-      return
-    }
-
-    // 设置文件状态
-    uploadFile.status = 'ready'
-    uploadFile.url = URL.createObjectURL(file)
-
-  } catch (error) {
-    console.error('文件上传失败:', error)
-    ElMessage.error('文件上传失败，请重试')
+    fileList.value.push({ uid: String(++nextFileId), status: 'ready', raw, url: URL.createObjectURL(raw), name: raw.name, size: raw.size })
   }
 }
 
-/**
- * 处理拖拽上传
- * @param e 拖拽事件
- */
-const handleDrop = (e: DragEvent) => {
-  console.log('处理拖拽上传事件')
-  e.preventDefault()
-  isDragging.value = false
-
-  const files = e.dataTransfer?.files
-  if (files && files.length > 0) {
-    console.log('拖拽的文件数量:', files.length)
-    Array.from(files).forEach(file => {
-      console.log('处理拖拽文件:', file.name)
-      if (file.type.startsWith('image/')) {
-        handleChange({ raw: file, status: 'ready' }, fileList.value)
-      }
-    })
-  }
+/** 移除指定文件，同时释放原图和转换结果的地址。 */
+function removeFile(file: UploadFile) {
+  if (isProcessing.value) return
+  URL.revokeObjectURL(file.url)
+  const result = processedFiles.value.get(file.uid)
+  if (result) URL.revokeObjectURL(result.url)
+  processedFiles.value.delete(file.uid)
+  fileList.value = fileList.value.filter(item => item.uid !== file.uid)
 }
 
-/**
- * 处理文件移除
- */
-const handleRemove = (file: any) => {
-  const index = fileList.value.findIndex(item => item.uid === file.uid)
-  if (index !== -1) {
-    // 从已上传文件集合中移除
-    const fileId = `${file.name}-${file.size}`
-    uploadedFiles.delete(fileId)
-
-    // 从文件列表中移除
-    fileList.value.splice(index, 1)
-  }
-}
-
-/**
- * 转换图片格式
- */
-const convertFormat = async () => {
-  if (fileList.value.length === 0) {
-    ElMessage.warning('请先上传图片')
+/** 按统一的参数快照逐张转换，旧任务被取消后不会再更新列表。 */
+async function convertFormat() {
+  if (isProcessing.value || disposed) return
+  const batch = fileList.value.filter(file => file.status === 'ready' || file.status === 'error')
+  if (!batch.length) {
+    ElMessage.warning('没有需要转换的文件')
     return
   }
-
+  const options = { ...config }
+  const controller = new AbortController()
+  const { signal } = controller
+  activeConversion = controller
   isProcessing.value = true
-
+  conversionStatus.value = ''
+  let successCount = 0
   try {
-    // 获取所有需要转换的文件
-    const filesToProcess = fileList.value.filter(file =>
-      file.status === 'ready' || file.status === 'error'
-    )
-
-    if (filesToProcess.length === 0) {
-      ElMessage.warning('没有需要转换的文件')
-      isProcessing.value = false
-      return
-    }
-
-    // 设置状态为处理中
-    filesToProcess.forEach(file => {
+    for (const file of batch) {
+      if (signal.aborted) break
       file.status = 'processing'
-    })
-
-    // 逐个处理文件，避免并发导致的问题
-    for (const file of filesToProcess) {
       try {
-        const sourceFile = file.raw
-        const result = await convertImage(sourceFile)
-        processedFiles.value.set(file.uid, result)
+        const blob = await convertImage(file, options, signal)
+        if (signal.aborted) break
+        processedFiles.value.set(file.uid, { blob, url: URL.createObjectURL(blob), format: options.outputFormat })
         file.status = 'success'
+        successCount++
       } catch (error) {
-        console.error(`处理文件失败: ${file.name}`, error)
+        if (signal.aborted) break
         file.status = 'error'
         ElMessage.error(`处理文件 ${file.name} 失败：${error instanceof Error ? error.message : '请重试'}`)
       }
     }
-
-    // 检查处理结果
-    const successCount = filesToProcess.filter(f => f.status === 'success').length
-    if (successCount > 0) {
-      ElMessage.success(`成功转换 ${successCount} 个文件`)
-    }
-
-  } catch (error) {
-    console.error('批量处理失败:', error)
-    ElMessage.error('批量处理失败，请重试')
+    if (successCount > 0 && !signal.aborted) ElMessage.success(`成功转换 ${successCount} 个文件`)
   } finally {
+    activeConversion = null
     isProcessing.value = false
   }
 }
@@ -276,41 +208,18 @@ const getDownloadEntries = () => {
   return results.map((result, index) => ({ ...result, name: names[index] }))
 }
 
-/**
- * 下载单个文件
- * @param file 文件信息
- */
-const downloadFile = async (file: any) => {
-  try {
-    const processed = getDownloadEntries().find((entry) => entry.uid === file.uid)
-    if (!processed) {
-      ElMessage.error('文件未转换或转换失败')
-      return
-    }
-
-    const { blob } = processed
-    const url = URL.createObjectURL(blob)
-    const link = document.createElement('a')
-    link.href = url
-    link.download = processed.name
-    document.body.appendChild(link)
-    link.click()
-    document.body.removeChild(link)
-
-    // 清理URL
-    setTimeout(() => {
-      URL.revokeObjectURL(url)
-    }, 1000)
-  } catch (error) {
-    console.error('下载失败:', error)
-    ElMessage.error('下载失败，请重试')
-  }
+/** 使用真实的转换结果名称和 Blob 触发单张下载。 */
+function downloadFile(file: Pick<UploadFile, 'uid'>) {
+  const result = getDownloadEntries().find(entry => entry.uid === file.uid)
+  if (result) downloadMediaBlob(result.blob, result.name)
+  else ElMessage.error('文件未转换或转换失败')
 }
 
 /**
  * 下载所有转换后的图片
  */
 const downloadAllImages = async () => {
+  if (isProcessing.value || disposed) return
   try {
     isProcessing.value = true
 
@@ -323,80 +232,30 @@ const downloadAllImages = async () => {
 
     // 如果只有一个文件，直接下载
     if (successFiles.length === 1) {
-      await downloadFile(successFiles[0])
+      downloadMediaBlob(successFiles[0].blob, successFiles[0].name)
       return
     }
 
-    // 多个文件打包下载
-    const zip = new JSZip()
-    const folder = zip.folder('converted_images')
-
-    // 添加进度提示
     ElMessage.info('正在打包文件，请稍候...')
-
-    // 唯一名称在打包前统一分配，确保每个成功结果占据一个 ZIP 条目。
-    successFiles.forEach(({ name, blob }) => folder?.file(name, blob))
-
-    // 生成zip文件
-    const content = await zip.generateAsync({
-      type: 'blob',
-      compression: 'DEFLATE',
-      compressionOptions: {
-        level: 6
-      }
-    })
-
-    // 下载zip文件
-    const link = document.createElement('a')
-    const url = URL.createObjectURL(content)
-    link.href = url
-    link.download = `converted_images_${new Date().getTime()}.zip`
-    document.body.appendChild(link)
-    link.click()
-    document.body.removeChild(link)
-
-    // 清理URL
-    setTimeout(() => {
-      URL.revokeObjectURL(url)
-    }, 1000)
-
+    const content = await buildMediaArchive(successFiles, 'converted_images')
+    if (disposed) return
+    downloadMediaBlob(content, `converted_images_${Date.now()}.zip`)
     ElMessage.success('文件打包下载成功')
   } catch (error) {
     console.error('打包下载失败:', error)
-    ElMessage.error('打包下载失败，请重试')
+    if (!disposed) ElMessage.error('打包下载失败，请重试')
   } finally {
     isProcessing.value = false
   }
 }
 
-/**
- * 清除所有图片
- */
-const clearAll = () => {
-  // 清除文件列表前先移除监听器
-  const unwatchFileList = watch(fileList, () => {}, { deep: true })
-
-  try {
-    // 清除文件列表
-    fileList.value = []
-
-    // 清除已处理的文件
-    processedFiles.value.forEach(({ url }) => {
-      URL.revokeObjectURL(url)
-    })
-    processedFiles.value.clear()
-
-    // 重置状态
-    isProcessing.value = false
-
-    // 重置上传组件
-    if (dataFileRef.value) {
-      dataFileRef.value.clearFiles()
-    }
-  } finally {
-    // 恢复监听器
-    unwatchFileList()
-  }
+/** 清空队列，回收转换前后的所有对象地址。 */
+function clearAll() {
+  for (const file of fileList.value) URL.revokeObjectURL(file.url)
+  for (const result of processedFiles.value.values()) URL.revokeObjectURL(result.url)
+  fileList.value = []
+  processedFiles.value.clear()
+  conversionStatus.value = ''
 }
 
 /**
@@ -441,151 +300,81 @@ const getStatusText = (status: string) => {
   }
 }
 
-/** 读取一张本地图片，按本次参数绘制并编码；返回经 MIME 和文件头校验的 Blob、预览地址及真实格式。 */
-const convertImage = async (file: File): Promise<{ blob: Blob, url: string, format: ImageOutputFormat }> => {
-  const options = { ...config }
-  return new Promise((resolve, reject) => {
-    const img = new Image()
-    let imageUrl: string
-    /** 图片读取成功后释放输入地址，并按快照参数生成真实目标格式。 */
-    const handleLoad = async () => {
-      URL.revokeObjectURL(imageUrl)
-      try {
-        const canvas = document.createElement('canvas')
-        const ctx = canvas.getContext('2d')
-        if (!ctx) {
-          throw new Error('无法创建Canvas上下文')
-        }
-
-        // 设置输出尺寸
-        let outputWidth = options.width || img.naturalWidth
-        let outputHeight = options.height || img.naturalHeight
-
-        // 如果需要保持比例
-        if (options.keepRatio && (options.width || options.height)) {
-          const ratio = img.naturalWidth / img.naturalHeight
-          if (options.width && !options.height) {
-            outputHeight = outputWidth / ratio
-          } else if (!options.width && options.height) {
-            outputWidth = outputHeight * ratio
-          } else {
-            const newRatio = outputWidth / outputHeight
-            if (newRatio > ratio) {
-              outputWidth = outputHeight * ratio
-            } else {
-              outputHeight = outputWidth / ratio
-            }
-          }
-        }
-
-        canvas.width = outputWidth
-        canvas.height = outputHeight
-
-        // 如果是PNG转JPG/JPEG，先填充白色背景
-        if (options.outputFormat === 'jpg' || options.outputFormat === 'jpeg') {
-          ctx.fillStyle = '#FFFFFF'
-          ctx.fillRect(0, 0, outputWidth, outputHeight)
-        }
-
-        // 绘制图片
-        ctx.drawImage(img, 0, 0, outputWidth, outputHeight)
-
-        const blob = await encodeImageCanvas(canvas, options.outputFormat, options.quality / 100)
-        const url = URL.createObjectURL(blob)
-        resolve({ blob, url, format: options.outputFormat as ImageOutputFormat })
-      } catch (error) {
-        reject(error)
-      }
-    }
-
-    img.onload = handleLoad
-    img.onerror = () => {
-      URL.revokeObjectURL(imageUrl)
-      reject(new Error('图片无法读取，文件可能损坏或当前浏览器不支持此输入格式'))
-    }
-
-    // 修改文件处理逻辑
-    try {
-      if (!(file instanceof File)) throw new Error('无效的文件格式')
-      imageUrl = URL.createObjectURL(file)
-      img.src = imageUrl
-    } catch (error) {
-      reject(error)
-    }
+/** 从原图地址解码并导出，给解码和编码合计最多 30 秒。 */
+async function convertImage(file: UploadFile, options: typeof config, signal: AbortSignal) {
+  const image = new Image()
+  const canvas = document.createElement('canvas')
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let stop: ((error: Error) => void) | undefined
+  const deadline = new Promise<never>((_, reject) => {
+    stop = reject
+    timer = setTimeout(() => reject(new Error('图片转换超时，请重试或减小尺寸')), 30_000)
   })
-}
-
-// 计算图片复杂度的辅助函数
-const calculateImageComplexity = (imageData: ImageData): number => {
-  const data = imageData.data
-  let complexity = 0
-  let lastPixel = 0
-
-  // 采样计算图片的复杂度（颜色变化程度）
-  for (let i = 0; i < data.length; i += 16) {
-    const r = data[i]
-    const g = data[i + 1]
-    const b = data[i + 2]
-    const pixel = (r + g + b) / 3
-
-    // 计算与上一个像素的差异
-    complexity += Math.abs(pixel - lastPixel)
-    lastPixel = pixel
-  }
-
-  // 归一化复杂度值到0-1范围
-  return Math.min(complexity / (data.length / 4), 1)
-}
-
-// 获取处理后的文件大小
-const getProcessedFileSize = (uid: string) => {
-  const processed = processedFiles.value.get(uid)
-  return processed ? formatFileSize(processed.blob.size) : '-'
-}
-
-// 监听输出格式变化
-watch(() => config.outputFormat, () => {
-  fileList.value.forEach(file => {
-    if (file.status === 'success') {
-      file.status = 'ready'
-      const oldResult = processedFiles.value.get(file.uid)
-      if (oldResult) {
-        URL.revokeObjectURL(oldResult.url)
-        processedFiles.value.delete(file.uid)
-      }
-    }
-  })
-})
-
-// 修改文件列表监听
-const unwatchFileList = watch(fileList, (newFiles) => {
-  // 避免递归调用
-  if (newFiles.length === 0 && processedFiles.value.size > 0) {
-    // 只在有处理过的文件时才清理
-    processedFiles.value.forEach(({ url }) => {
-      URL.revokeObjectURL(url)
+  /** 撤销旧任务时停止等待，避免迟到的编码覆盖新结果。 */
+  function abort() { stop?.(new Error('图片转换已取消')) }
+  signal.addEventListener('abort', abort, { once: true })
+  try {
+    image.src = file.url
+    await Promise.race([image.decode(), deadline]).catch(error => {
+      throw error instanceof DOMException ? new Error('图片无法读取，文件可能损坏或浏览器不支持输入格式') : error
     })
-    processedFiles.value.clear()
-
-    // 重置状态
-    isProcessing.value = false
+    const nativeWidth = image.naturalWidth
+    const nativeHeight = image.naturalHeight
+    let width = options.width || nativeWidth
+    let height = options.height || nativeHeight
+    if (options.keepRatio && (options.width || options.height)) {
+      const scale = Math.min(options.width ? options.width / nativeWidth : Infinity, options.height ? options.height / nativeHeight : Infinity)
+      width = nativeWidth * scale
+      height = nativeHeight * scale
+    }
+    width = Math.max(1, Math.round(width))
+    height = Math.max(1, Math.round(height))
+    if (!(nativeWidth > 0 && nativeHeight > 0 && Number.isSafeInteger(width * height))) throw new Error('图片尺寸无效，请检查输出尺寸')
+    canvas.width = width
+    canvas.height = height
+    const ctx = canvas.getContext('2d')
+    if (!ctx) throw new Error('无法创建图片画布')
+    if (!options.keepTransparency || options.outputFormat === 'jpg' || options.outputFormat === 'jpeg') {
+      ctx.fillStyle = '#ffffff'
+      ctx.fillRect(0, 0, width, height)
+    }
+    ctx.drawImage(image, 0, 0, width, height)
+    return await Promise.race([encodeImageCanvas(canvas, options.outputFormat, options.quality / 100), deadline])
+  } finally {
+    clearTimeout(timer)
+    signal.removeEventListener('abort', abort)
+    image.removeAttribute('src')
+    canvas.width = 1
+    canvas.height = 1
   }
-}, { deep: true })
+}
 
-// 组件卸载时清理
+/** 根据真实产物显示体积。 */
+function getProcessedFileSize(uid: string) {
+  const result = processedFiles.value.get(uid)
+  return result ? formatFileSize(result.blob.size) : '-'
+}
+
+/** 格式、质量、尺寸或透明度变化时废弃旧结果，确保可用新参数再次转换。 */
+watch(config, () => {
+  activeConversion?.abort()
+  if (processedFiles.value.size) conversionStatus.value = '参数已更新，请重新转换。'
+  for (const result of processedFiles.value.values()) URL.revokeObjectURL(result.url)
+  processedFiles.value.clear()
+  for (const file of fileList.value) file.status = 'ready'
+}, { flush: 'sync' })
+
 onUnmounted(() => {
-  unwatchFileList()
-  // 清理所有 URL
-  processedFiles.value.forEach(({ url }) => {
-    URL.revokeObjectURL(url)
-  })
+  disposed = true
+  activeConversion?.abort()
+  clearAll()
 })
 
-// 添加文件验证函数
+/** 校验本工具支持的扩展名、空文件和单文件大小。 */
 const validateFile = (file: File): boolean => {
   // 检查文件大小
-  if (file.size > 20 * 1024 * 1024) {
-    ElMessage.error('文件大小不能超过20MB')
+  if (!file.size || file.size > 20 * 1024 * 1024) {
+    ElMessage.error('请选择 20 MB 以内的非空图片')
     return false
   }
 
@@ -599,8 +388,8 @@ const validateFile = (file: File): boolean => {
   return true
 }
 
-// 添加获取预览URL的函数
-const getPreviewUrl = (file: any): string => {
+/** 优先预览真实的转换结果，待处理时仍显示原图。 */
+const getPreviewUrl = (file: UploadFile): string => {
   if (file.status === 'success') {
     const processed = processedFiles.value.get(file.uid)
     return processed?.url || file.url
@@ -620,39 +409,14 @@ const getPreviewUrl = (file: any): string => {
 
       <!-- 主要内容区域 - 添加新的卡片样式 -->
       <div class="image-format-primary-card bg-white rounded-xl p-8 mb-8 shadow-sm">
-        <!-- 上传区域 - 保持原有功能，修改样式 -->
-        <div class="relative border-2 border-dashed rounded-lg min-h-[200px] flex flex-col items-center justify-center bg-gray-50"
-          :class="isDragging ? 'border-brand bg-brand-soft' : 'border-gray-200 hover:border-brand'"
-          @drop.prevent="handleDrop"
-          @dragover.prevent="isDragging = true"
-          @dragleave.prevent="isDragging = false">
-          <el-upload
-            v-model:file-list="fileList"
-            class="upload-area"
-            ref="dataFileRef"
-            accept="image/*"
-            :auto-upload="false"
-            :on-change="handleChange"
-            :on-remove="handleRemove"
-            :limit="30"
-            :disabled="fileList.length > 0"
-            :show-file-list="false"
-            multiple
-            drag>
-            <div class="text-center px-4">
-              <div class="w-8 h-8 mb-2 mx-auto">
-                <svg class="w-full h-full text-gray-300" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M12 6v6m0 0v6m0-6h6m-6 0H6" />
-                </svg>
-              </div>
-              <div class="text-sm font-medium text-gray-600 mb-1">
-                {{ fileList.length > 0 ? '请先清除当前文件' : '点击或拖拽图片到这里' }}
-              </div>
-              <p class="text-xs text-gray-400">支持JPG、PNG、WebP等格式，单个文件不超过20MB</p>
-              <p class="text-xs text-gray-400 mt-1">最多可上传30张图片</p>
-            </div>
-          </el-upload>
-        </div>
+        <FileUploadZone
+          title="选择或拖入图片"
+          description="支持 JPG、PNG、WebP 等常见格式"
+          hint="单张不超过 20 MB，每批最多 30 张"
+          aria-label="选择要转换格式的图片"
+          accept="image/*,.tiff,.tif" multiple :size="fileList.length ? 'compact' : 'default'"
+          :disabled="isProcessing" @files="addFiles"
+        />
 
         <!-- 转换设置 - 调整样式 -->
         <div v-if="fileList.length > 0" class="image-format-settings bg-gray-50 rounded-lg p-6 mt-6" data-smoke="image-format-settings">
@@ -705,11 +469,14 @@ const getPreviewUrl = (file: any): string => {
             <div class="space-y-2">
               <label class="text-sm text-gray-600">其他选项</label>
               <div class="space-y-2">
-                <el-checkbox v-model="config.keepTransparency" :disabled="isProcessing">保持透明度</el-checkbox>
+                <el-checkbox v-model="config.keepTransparency" :disabled="isProcessing || config.outputFormat === 'jpg'">保持透明度</el-checkbox>
+                <p v-if="config.outputFormat === 'jpg'" class="text-xs text-gray-500">JPG 的透明区域会填充白色。</p>
               </div>
             </div>
           </div>
         </div>
+
+        <p v-if="conversionStatus" class="mt-3 text-sm text-gray-600" role="status">{{ conversionStatus }}</p>
 
         <!-- 文件列表 - 调整样式 -->
         <div v-if="fileList.length > 0" class="image-format-file-list bg-white rounded-lg p-6 border mt-6">
@@ -734,7 +501,7 @@ const getPreviewUrl = (file: any): string => {
             </el-table-column>
             <el-table-column label="转换格式" width="100">
               <template #default="scope">
-                {{ scope.row.status === 'success' ? config.outputFormat.toUpperCase() : '-' }}
+                {{ processedFiles.get(scope.row.uid)?.format.toUpperCase() || '-' }}
               </template>
             </el-table-column>
             <el-table-column label="原始大小" width="120">
@@ -765,12 +532,13 @@ const getPreviewUrl = (file: any): string => {
                 />
               </template>
             </el-table-column>
-            <el-table-column label="操作" width="100">
+            <el-table-column label="操作" width="124">
               <template #default="scope">
                 <el-button link type="primary" size="small" @click="downloadFile(scope.row)"
                   :disabled="scope.row.status !== 'success'">
                   下载
                 </el-button>
+                <el-button link size="small" :disabled="isProcessing" @click="removeFile(scope.row)">移除</el-button>
               </template>
             </el-table-column>
           </el-table>

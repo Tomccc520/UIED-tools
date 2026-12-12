@@ -24,7 +24,7 @@
             class="pdf-upload-area relative border-2 border-dashed rounded-xl min-h-[240px] flex flex-col items-center justify-center transition-all duration-300"
             :class="isDragging ? 'border-brand bg-brand-soft scale-[1.02]' : 'border-gray-200 hover:border-brand hover:bg-gray-50'"
             @drop.prevent="handleDrop" @dragover.prevent="isDragging = true" @dragleave.prevent="isDragging = false">
-            <input ref="fileInputRef" type="file" aria-label="选择 PDF 文件" accept=".pdf,application/pdf"
+            <input type="file" aria-label="选择 PDF 文件" accept=".pdf,application/pdf"
               class="absolute inset-0 w-full h-full opacity-0 cursor-pointer" @change="handleFileInputChange" />
 
             <div class="text-center px-4">
@@ -46,19 +46,20 @@
           <!-- 左侧预览 -->
           <div
             class="pdf-editor-main flex-1 bg-gray-50 rounded-xl p-4 flex flex-col items-center justify-center min-h-[400px] relative overflow-hidden">
-            <div v-if="rendering" class="absolute inset-0 flex items-center justify-center bg-gray-50 z-10">
+            <div v-if="rendering" role="status" aria-label="正在渲染 PDF" class="absolute inset-0 flex items-center justify-center bg-gray-50 z-10">
               <div class="animate-spin rounded-full h-8 w-8 border-b-2 border-brand"></div>
             </div>
-            <div class="relative shadow-lg max-w-full">
+            <p v-if="previewError" role="alert" class="text-center text-sm text-red-600">{{ previewError }}</p>
+            <div v-show="!previewError" class="relative shadow-lg max-w-full">
               <canvas ref="pdfPreviewCanvas" aria-label="PDF 页面预览" class="max-w-full h-auto block"></canvas>
               <canvas ref="watermarkPreviewCanvas" aria-label="水印预览"
                 class="absolute inset-0 w-full h-full pointer-events-none"></canvas>
             </div>
-            <div class="mt-4 flex gap-4 items-center pdf-pagination">
-              <button @click="changePage(-1)" :disabled="currentPage <= 1"
+            <div v-if="totalPages" class="mt-4 flex gap-4 items-center pdf-pagination">
+              <button @click="changePage(-1)" :disabled="rendering || currentPage <= 1"
                 class="px-3 py-1 bg-white border rounded text-sm disabled:opacity-50">上一页</button>
               <span class="text-sm text-gray-600">第 {{ currentPage }} / {{ totalPages }} 页</span>
-              <button @click="changePage(1)" :disabled="currentPage >= totalPages"
+              <button @click="changePage(1)" :disabled="rendering || currentPage >= totalPages"
                 class="px-3 py-1 bg-white border rounded text-sm disabled:opacity-50">下一页</button>
             </div>
           </div>
@@ -93,16 +94,16 @@
             <div>
               <label class="block text-sm font-medium text-gray-700 mb-2">布局模式</label>
               <el-radio-group v-model="settings.layout">
-                <el-radio label="center">居中</el-radio>
-                <el-radio label="tile">平铺</el-radio>
+                <el-radio value="center">居中</el-radio>
+                <el-radio value="tile">平铺</el-radio>
               </el-radio-group>
             </div>
 
             <div class="pt-4 space-y-3">
-              <el-button type="primary" class="w-full" :loading="processing" @click="processWatermark">
+              <el-button type="primary" class="w-full" :loading="processing" :disabled="rendering || !!previewError || !totalPages" @click="processWatermark">
                 添加水印并下载
               </el-button>
-              <el-button class="w-full" @click="clearFile">
+              <el-button class="w-full" :disabled="processing" @click="clearFile">
                 重新上传
               </el-button>
             </div>
@@ -172,10 +173,14 @@
 
 <script setup lang="ts">
 import '@/components/Tools/PdfCompress/pdfWorkspaceResponsive.css'
-import { ref, shallowRef, reactive, watch, nextTick, onBeforeUnmount } from 'vue'
+import { ref, reactive, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { getPdfFileError, ensurePdfjsRuntime, ensurePdfLibRuntime } from '@/utils/pdf'
+import { getPdfFileError, getPdfVisiblePageBox, ensurePdfLibRuntime } from '@/utils/pdf'
+import { usePdfEditorPreview } from '@/composables/usePdfEditorPreview'
+import { encodeImageCanvas } from '@/utils/imageFormatConversion'
+import { downloadMediaBlob } from '@/utils/mediaArchive'
+import type { PDFImage } from 'pdf-lib'
 import { createPdfWatermarkCanvas, drawPdfWatermark, type PdfWatermarkSettings } from '@/utils/pdfWatermarkLayout'
 import ToolsRecommend from '@/components/Common/ToolsRecommend.vue'
 import UsageGuide from '@/components/Common/UsageGuide.vue'
@@ -225,18 +230,12 @@ const faqs = [
   }
 ]
 
-const fileInputRef = ref<HTMLInputElement | null>(null)
 const isDragging = ref(false)
-const file = ref<File | null>(null)
 const processing = ref(false)
-const rendering = ref(false)
 const pdfPreviewCanvas = ref<HTMLCanvasElement | null>(null)
 const watermarkPreviewCanvas = ref<HTMLCanvasElement | null>(null)
-const pdfDoc = shallowRef<any>(null)
-const previewPage = shallowRef<any>(null)
-const currentPage = ref(1)
-const totalPages = ref(0)
-const previewScale = ref(1)
+const { file, rendering, previewError, currentPage, totalPages, previewPage, previewScale, loadFile, changePage, clearFile } =
+  usePdfEditorPreview(pdfPreviewCanvas)
 
 const settings = reactive<PdfWatermarkSettings>({
   text: 'UIED Tools',
@@ -272,7 +271,7 @@ const handleDrop = (e: DragEvent) => {
       ElMessage.error(err)
       return
     }
-    handleFile(droppedFile)
+    void loadFile(droppedFile)
   }
 }
 
@@ -290,70 +289,8 @@ const handleFileInputChange = (e: Event) => {
       target.value = ''
       return
     }
-    handleFile(f)
+    void loadFile(f)
     target.value = ''
-  }
-}
-
-/**
- * 处理选择的PDF文件并加载预览
- * @param f 选择的PDF文件
- */
-const handleFile = async (f: File) => {
-  file.value = f
-  currentPage.value = 1
-  await nextTick()
-  await loadPdfPreview(f)
-}
-
-/**
- * 加载PDF预览并渲染当前页
- * @param f PDF文件
- */
-const loadPdfPreview = async (f: File) => {
-  rendering.value = true
-  try {
-    const pdfjsLib = await ensurePdfjsRuntime()
-    const arrayBuffer = await f.arrayBuffer()
-    pdfDoc.value = await pdfjsLib.getDocument(arrayBuffer).promise
-    totalPages.value = pdfDoc.value.numPages
-    await renderPage(currentPage.value)
-  } catch (error) {
-    console.error(error)
-    ElMessage.error('PDF加载失败')
-  } finally {
-    rendering.value = false
-  }
-}
-
-/**
- * 渲染指定页到预览画布
- * @param pageNum 页码
- */
-const renderPage = async (pageNum: number) => {
-  if (!pdfDoc.value || !pdfPreviewCanvas.value) return
-
-  const page = await pdfDoc.value.getPage(pageNum)
-  const viewport = page.getViewport({ scale: 1.0 })
-
-  // 页面与水印画布共用同一预览比例，窄屏通过 CSS 同步缩小。
-  const maxWidth = 600
-  const scale = maxWidth / viewport.width
-  previewScale.value = scale
-
-  const scaledViewport = page.getViewport({ scale })
-
-  pdfPreviewCanvas.value.width = scaledViewport.width
-  pdfPreviewCanvas.value.height = scaledViewport.height
-  previewPage.value = page
-  renderWatermarkPreview()
-
-  const context = pdfPreviewCanvas.value.getContext('2d')
-  if (context) {
-    await page.render({
-      canvasContext: context,
-      viewport: scaledViewport
-    }).promise
   }
 }
 
@@ -376,71 +313,46 @@ const renderWatermarkPreview = () => {
   drawPdfWatermark(context, right - left, top - bottom, settings)
 }
 
-watch(settings, renderWatermarkPreview, { flush: 'post' })
+watch([settings, previewPage], renderWatermarkPreview, { flush: 'post' })
 
-/**
- * 切换预览页
- * @param delta 页码增量
- */
-const changePage = async (delta: number) => {
-  const newPage = currentPage.value + delta
-  if (newPage >= 1 && newPage <= totalPages.value) {
-    currentPage.value = newPage
-    await renderPage(newPage)
-  }
-}
-
-/**
- * 清空当前文件与预览状态
- */
-const clearFile = () => {
-  file.value = null
-  void pdfDoc.value?.destroy()
-  pdfDoc.value = null
-  previewPage.value = null
-  totalPages.value = 0
-  if (fileInputRef.value) {
-    fileInputRef.value.value = ''
-  }
-}
-
-onBeforeUnmount(clearFile)
-
-/**
- * 为PDF添加水印并触发下载
- */
-const processWatermark = async () => {
-  if (!file.value || processing.value) return
-
+/** 对同尺寸页面复用一份水印图片，离开页面时废弃旧导出。 */
+async function processWatermark() {
   const sourceFile = file.value
+  if (!sourceFile || processing.value || rendering.value || previewError.value || !totalPages.value) return
   const watermarkSettings = { ...settings }
   processing.value = true
   try {
     const { PDFDocument } = await ensurePdfLibRuntime()
-    const arrayBuffer = await sourceFile.arrayBuffer()
-    const pdfDoc = await PDFDocument.load(arrayBuffer)
-    const pages = pdfDoc.getPages()
+    if (file.value !== sourceFile) return
+    const pdf = await PDFDocument.load(await sourceFile.arrayBuffer())
+    const images = new Map<string, PDFImage>()
 
-    for (const page of pages) {
-      const { x, y, width, height } = page.getCropBox()
-      const canvas = createPdfWatermarkCanvas(width, height, watermarkSettings, 2)
-      const watermarkImage = await pdfDoc.embedPng(canvas.toDataURL('image/png'))
+    for (const page of pdf.getPages()) {
+      if (file.value !== sourceFile) return
+      const { x, y, width, height } = getPdfVisiblePageBox(page)
+      const key = `${width}/${height}`
+      let watermarkImage = images.get(key)
+      if (!watermarkImage) {
+        const canvas = createPdfWatermarkCanvas(width, height, watermarkSettings, 2)
+        try {
+          const png = await encodeImageCanvas(canvas, 'png', 1)
+          if (file.value !== sourceFile) return
+          watermarkImage = await pdf.embedPng(await png.arrayBuffer())
+          images.set(key, watermarkImage)
+        } finally {
+          canvas.width = 1
+          canvas.height = 1
+        }
+      }
       page.drawImage(watermarkImage, { x, y, width, height })
     }
 
-    const pdfBytes = await pdfDoc.save()
-    const blob = new Blob([pdfBytes as BlobPart], { type: 'application/pdf' })
-    const url = URL.createObjectURL(blob)
-    const link = document.createElement('a')
-    link.href = url
-    link.download = `watermarked_${sourceFile.name}`
-    link.click()
-    URL.revokeObjectURL(url)
-
+    const pdfBytes = await pdf.save()
+    if (file.value !== sourceFile) return
+    downloadMediaBlob(new Blob([pdfBytes as BlobPart], { type: 'application/pdf' }), `watermarked_${sourceFile.name}`)
     ElMessage.success('水印添加成功')
-  } catch (error) {
-    console.error(error)
-    ElMessage.error('添加水印失败，请重试')
+  } catch {
+    if (file.value === sourceFile) ElMessage.error('添加水印失败，请重试')
   } finally {
     processing.value = false
   }

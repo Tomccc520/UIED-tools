@@ -6,7 +6,7 @@
  * @createDate 2026-10-29
  */
 import { describe, expect, it } from 'vitest'
-import { PDFDocument, PDFName, PDFString, StandardFonts } from 'pdf-lib'
+import { degrees, PDFDocument, PDFName, PDFString, StandardFonts } from 'pdf-lib'
 import createQpdf from '@neslinesli93/qpdf-wasm'
 import * as pdfjs from 'pdfjs-dist'
 import { compressPdfStructureWithRuntime } from './pdfCompressionCore'
@@ -44,6 +44,57 @@ async function compress(bytes: Uint8Array) {
 }
 
 describe('PDF 结构压缩真实 WASM 验证', () => {
+  it('跨页面次序、表单、链接和对象流组合，压缩前后的阅读器语义完全一致', async () => {
+    /** 独立阅读器只提取用户可见数据，忽略对象编号、流编码等压缩器允许改变的细节。 */
+    async function snapshot(bytes: Uint8Array) {
+      const reader = await pdfjs.getDocument({
+        data: bytes.slice(), standardFontDataUrl: dependenciesPath + '/pdfjs-dist/standard_fonts/'
+      }).promise
+      try {
+        const pages = []
+        for (let i = 1; i <= reader.numPages; i++) {
+          const page = await reader.getPage(i)
+          const text = (await page.getTextContent()).items.map(item => 'str' in item ? item.str : '').join('')
+          const notes = (await page.getAnnotations()).map(item => [item.subtype, item.url, item.fieldName, item.fieldValue, item.rect])
+          pages.push({ text, notes, bounds: page.view, angle: page.rotate })
+        }
+        const { Author, Title } = (await reader.getMetadata()).info as Record<string, string>
+        return { pages, Author, Title }
+      } finally { await reader.destroy() }
+    }
+    for (let mask = 0; mask < 16; mask++) {
+      const doc = await PDFDocument.create()
+      doc.setAuthor('作者 ' + mask)
+      doc.setTitle('结构保留 (' + mask + ')')
+      const order = mask & 1 ? [3, 2, 1, 0] : [0, 1, 2, 3]
+      for (const i of order) {
+        const page = doc.addPage([300 + i * 20, 410 - i * 12])
+        page.setRotation(degrees(i * 90))
+        page.setCropBox(i, i + 2, 280 + i, 300 + i)
+        page.drawText('page-' + i + '-' + mask, { x: 25, y: 245 })
+        if (mask & 2) {
+          const field = doc.getForm().createTextField('field_' + i)
+          field.setText('value-' + i + '-' + mask)
+          field.addToPage(page, { x: 15, y: 112, width: 132, height: 30 })
+        }
+        if (mask & 4) {
+          page.node.addAnnot(doc.context.register(doc.context.obj({
+            Type: 'Annot', Subtype: 'Link', Rect: [25, 40, 200, 60],
+            A: { Type: 'Action', S: 'URI', URI: PDFString.of('https://example.invalid/' + i + '?mask=' + mask) }
+          })))
+        }
+      }
+      const bytes = await doc.save({ useObjectStreams: Boolean(mask & 8) })
+      const before = await snapshot(bytes)
+      expect(before.pages).toHaveLength(order.length)
+      for (const [position, page] of before.pages.entries()) {
+        expect(page.text).toContain('page-' + order[position] + '-' + mask)
+        expect(page.notes).toHaveLength(Number(Boolean(mask & 2)) + Number(Boolean(mask & 4)))
+      }
+      expect(await snapshot(await compress(bytes)), '组合 ' + mask).toEqual(before)
+    }
+  }, 30000)
+
   it('压缩后两页文字、链接、表单、尺寸和作者信息仍可被独立阅读器读取', async () => {
     const source = await fixture()
     const result = await compress(source)

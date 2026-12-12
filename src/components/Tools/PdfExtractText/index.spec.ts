@@ -7,6 +7,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import PdfExtractText from './index.vue'
+import { threeTaskSchedules } from '@/testing/taskSchedules'
 
 const runtime = vi.hoisted(() => ({ getDocument: vi.fn() }))
 const messages = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }))
@@ -82,6 +83,28 @@ const useDocuments = (contents: Record<number, Promise<unknown>>) => {
 }
 
 describe('PDF 文本提取任务归属', () => {
+  it.each(threeTaskSchedules)('连续提取 $order 失败掩码 $mask 时同名新文件独占文本、忙碌和提示', async ({ order, failed }) => {
+    const jobs = [deferred<unknown>(), deferred<unknown>(), deferred<unknown>()]
+    useDocuments({ 1: jobs[0].promise, 2: jobs[1].promise, 3: jobs[2].promise })
+    for (let i = 0; i < 3; i++) {
+      if (i) await click('重新上传')
+      await upload(i + 1)
+      await click('开始提取')
+    }
+    let done = false
+    for (const index of order) {
+      if (failed[index]) jobs[index].reject(new Error('提取失败 ' + index))
+      else jobs[index].resolve(textContent('TEXT_' + index))
+      await flushPromises()
+      done ||= index === 2
+      expect(view!.text().includes('正在提取文本')).toBe(!done)
+      expect(resultText()).not.toMatch(/TEXT_[01]/)
+      expect(resultText().includes('TEXT_2')).toBe(done && !failed[2])
+      expect(messages.error).toHaveBeenCalledTimes(Number(done && failed[2]))
+      expect(messages.success).toHaveBeenCalledTimes(Number(done && !failed[2]))
+    }
+  })
+
   it('A 提取中重新上传 B，A 的迟到结果不得进入 B 的文本或下载内容', async () => {
     const first = deferred<unknown>()
     useDocuments({ 1: first.promise, 2: Promise.resolve(textContent('B_CONTENT')) })

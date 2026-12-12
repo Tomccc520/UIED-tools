@@ -12,6 +12,17 @@ function sampleFiles() {
 }
 
 describe('图片转 PDF 的实际页面与嵌入图片尺寸', () => {
+  it('属性｜四张横纵图的所有排列与重复都保持 PDF 页序和原图比例', async () => {
+    const files = sampleFiles()
+    for (let mask = 0; mask < 16; mask++) {
+      const source = Array.from({ length: 4 }, (_, i) => files[(mask >> i) & 1])
+      const output = await buildImagePdf(source, 'original')
+      const pdf = await PDFDocument.load(await output.arrayBuffer())
+      expect(pdf.getPages().map(page => page.getWidth() / page.getHeight()))
+        .toEqual(source.map(file => file === files[0] ? 2 : 0.5))
+    }
+  })
+
   it('合并时让每一页分别匹配对应图片的方向、顺序和 96 dpi 尺寸', async () => {
     const blob = await buildImagePdf(sampleFiles(), 'original')
     const pdf = await PDFDocument.load(await blob.arrayBuffer())

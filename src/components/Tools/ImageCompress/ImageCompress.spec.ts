@@ -8,6 +8,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent } from 'vue'
 import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import ImageCompress from './ImageCompress.vue'
+import {
+  IMAGE_COMPRESS_MAX_FILE_COUNT,
+  IMAGE_COMPRESS_MAX_FILE_SIZE_MB,
+  IMAGE_COMPRESS_SUPPORTED_MIME_TYPES
+} from '@/constants/imageCompress'
 
 const mocks = vi.hoisted(() => ({
   compress: vi.fn(), compressPng: vi.fn(), addToZip: vi.fn(), generateZip: vi.fn(), download: vi.fn(),
@@ -62,6 +67,29 @@ const compress = async () => {
 }
 
 describe('图片压缩批量与打包', () => {
+  it.each(IMAGE_COMPRESS_SUPPORTED_MIME_TYPES)('%s 单张和批次边界与上传说明一致，拒绝后不占用名额', async type => {
+    const view = mountCompressor()
+    const limit = IMAGE_COMPRESS_MAX_FILE_SIZE_MB * 1024 * 1024
+    const count = IMAGE_COMPRESS_MAX_FILE_COUNT
+    expect(view.text()).toContain(`最多 ${count} 张，单张 ${IMAGE_COMPRESS_MAX_FILE_SIZE_MB}MB`)
+    /** 只替换文件元数据，避免分配数百 MB 的像素数据。 */
+    const sample = (label: string, size: number) =>
+      Object.defineProperty(image(label + '.' + type.slice(6), type), 'size', { value: size })
+    /** 读取队列中真正可移除的文件，保留顺序用于验证超限后未挤掉旧文件。 */
+    const names = () => view.findAll('button[aria-label^="移除 "]').map(button => button.attributes('aria-label').slice(3))
+    const boundaries = [-1, 1, 0].map(offset => sample('size-' + offset, limit + offset))
+    await addFiles(boundaries)
+    const valid = boundaries.filter(file => file.size <= limit)
+    expect(names()).toEqual(valid.map(file => file.name))
+    const batch = Array.from({ length: count - valid.length + 1 }, (_, index) => sample('file-' + index, 1024))
+    await addFiles(batch)
+    const expected = valid.concat(batch).slice(0, count).map(file => file.name)
+    expect(names()).toEqual(expected)
+    await view.get('button[aria-label^="移除 "]').trigger('click')
+    await addFiles([batch[batch.length - 1]])
+    expect(names()).toEqual(expected.slice(1).concat(batch[batch.length - 1].name))
+  })
+
   it('参数修改后撤下旧下载，打包时使用新参数重新处理全部图片', async () => {
     const view = mountCompressor()
     await addFiles([image('settings.jpg')])

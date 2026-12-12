@@ -81,7 +81,12 @@ describe('GifCompress.vue', () => {
     wrapper = mount(GifCompress, {
       global: {
         mocks: { $ensureFreeToolTitle: ensureFreeToolTitleForTest },
-        stubs: { 'router-link': { props: ['to'], template: '<a :href="to"><slot /></a>' }, ToolsRecommend: true }
+        stubs: {
+          'router-link': { props: ['to'], template: '<a :href="to"><slot /></a>' },
+          ToolsRecommend: true,
+          // jsdom 没有真实布局。单测检查控件收到的值与禁用状态，弹层定位和滑轨交互交给浏览器。
+          ElSelect: true, ElSlider: true, ElTooltip: true
+        }
       }
     })
   })
@@ -165,13 +170,23 @@ describe('GifCompress.vue', () => {
   it('压缩过程中锁定重新上传和全部参数，直接调用重置也不会删除正在处理的文件', async () => {
     const vm = prepareFile()
     const source = vm.file
+    vm.applyCompressionPreset('balanced')
+    await flushPromises()
+    expect(wrapper.getComponent({ name: 'ElSelect' }).props('disabled')).toBe(false)
     // 等待编码器实际启动事件，避免并行运行下组件渲染耗时超过轮询的默认一秒。
     const rendered = new Promise<void>((resolve) => mocks.render.mockImplementationOnce(() => resolve()))
     const job = vm.startCompression()
     await rendered
     expect(mocks.render).toHaveBeenCalledOnce()
     expect(wrapper.findAll('button').filter((button) => button.text() === '重新上传')[0].attributes('disabled')).toBeDefined()
-    expect(wrapper.findAll('button').filter((button) => ['画质优先保画质', '平衡体积/画质'].includes(button.text().replace(/\s/g, ''))).every((button) => button.attributes('disabled') !== undefined)).toBe(true)
+    const presets = wrapper.findAll('#gif-settings-controls button').filter(button => button.find('p').exists())
+    expect(presets.map(button => button.get('p').text())).toEqual(['画质优先', '平衡', '高压缩', '极限'])
+    for (const button of presets) expect(button.attributes('disabled')).toBeDefined()
+    for (const [name, count] of Object.entries({ ElSwitch: 1, ElSelect: 2, ElSlider: 3, ElInputNumber: 2 })) {
+      const controls = wrapper.findAllComponents({ name })
+      expect(controls, name).toHaveLength(count)
+      for (const control of controls) expect(control.props('disabled'), name).toBe(true)
+    }
     vm.reset()
     vm.applyCompressionPreset('strong')
     expect(vm.file).toBe(source)
@@ -180,6 +195,7 @@ describe('GifCompress.vue', () => {
     await job
     expect(vm.isProcessing).toBe(false)
     expect(wrapper.text()).toContain('已取消压缩')
+    expect(wrapper.getComponent({ name: 'ElSelect' }).props('disabled')).toBe(false)
   })
 
   it('等待依赖时也能取消，不再一直停留在压缩中', async () => {

@@ -77,6 +77,61 @@ const verifyImageColor = async (page, bytes, expectedRgb) => {
   assert.ok(actual.every((value, index) => Math.abs(value - expectedRgb[index]) <= 6), `${actual} 应接近 ${expectedRgb}`)
 }
 
+/** 下载并解码真实 PNG，返回尺寸和左上角透明像素的 RGBA 值。 */
+const readPngResult = async (page) => {
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    page.locator('[data-smoke="image-format-download-all"]').click()
+  ])
+  assert.equal(download.suggestedFilename(), 'transparent.png')
+  const bytes = await fs.readFile(await download.path())
+  verifySignature(bytes, 'PNG')
+  return page.evaluate(async (encoded) => {
+    const image = new Image()
+    image.src = `data:image/png;base64,${encoded}`
+    await image.decode()
+    const canvas = document.createElement('canvas')
+    canvas.width = image.naturalWidth
+    canvas.height = image.naturalHeight
+    const context = canvas.getContext('2d')
+    context.drawImage(image, 0, 0)
+    return { width: canvas.width, height: canvas.height, pixel: [...context.getImageData(0, 0, 1, 1).data] }
+  }, bytes.toString('base64'))
+}
+
+/** 验证替换尺寸和切换透明度后，旧产物失效且重新下载得到当前设置对应的像素。 */
+const verifyTransparency = async (page) => {
+  await page.getByRole('button', { name: '清除全部', exact: true }).click()
+  const png = await page.evaluate(() => {
+    const canvas = document.createElement('canvas')
+    canvas.width = 140
+    canvas.height = 100
+    const context = canvas.getContext('2d')
+    context.fillStyle = 'red'
+    context.fillRect(60, 30, 40, 40)
+    return canvas.toDataURL('image/png').split(',')[1]
+  })
+  await page.locator('input[type="file"]').setInputFiles({ name: 'transparent.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64') })
+  await selectFormat(page, 'PNG')
+  await convertFiles(page, 1)
+  assert.deepEqual(await readPngResult(page), { width: 140, height: 100, pixel: [0, 0, 0, 0] })
+
+  const width = page.getByPlaceholder('宽度', { exact: true })
+  await width.fill('70')
+  await width.press('Tab')
+  await page.getByRole('status').filter({ hasText: '参数已更新' }).waitFor()
+  const downloadAll = page.locator('[data-smoke="image-format-download-all"]')
+  assert.equal(await downloadAll.isDisabled(), true)
+  await convertFiles(page, 1)
+  assert.deepEqual(await readPngResult(page), { width: 70, height: 50, pixel: [0, 0, 0, 0] })
+
+  await page.getByRole('checkbox', { name: '保持透明度', exact: true }).press('Space')
+  await page.getByRole('status').filter({ hasText: '参数已更新' }).waitFor()
+  assert.equal(await downloadAll.isDisabled(), true)
+  await convertFiles(page, 1)
+  assert.deepEqual(await readPngResult(page), { width: 70, height: 50, pixel: [255, 255, 255, 255] })
+}
+
 /** 运行真实 Chrome 上传、单张下载、系统解包和回退拒绝回归，并释放所有临时文件。 */
 const main = async () => {
   const browser = await chromium.launch({ channel: 'chrome', headless: true })
@@ -142,7 +197,7 @@ const main = async () => {
     await page.waitForFunction(() => !document.querySelector('.el-message'))
 
     await fs.mkdir('output/playwright', { recursive: true })
-    for (const width of [320, 1440]) {
+    for (const width of [320, 375, 768, 1440]) {
       await page.setViewportSize({ width, height: 1000 })
       await page.waitForFunction(() => document.documentElement.scrollWidth <= innerWidth, undefined, { timeout: 3000 })
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${width}px 存在横向溢出`)
@@ -159,8 +214,9 @@ const main = async () => {
       await page.screenshot({ path: `output/playwright/image-format-${width}.png`, fullPage: true })
       await page.locator('[data-smoke="image-format-settings"]').screenshot({ path: `output/playwright/image-format-settings-${width}.png` })
     }
+    await verifyTransparency(page)
     assert.deepEqual(pageErrors, [])
-    console.log(`图片格式浏览器回归通过：真实 Chrome ${browser.version()} 的 JPG/PNG/WebP MIME 与文件头正确，六份多句点及重名结果经系统 unzip 解包且颜色齐全，PNG 回退明确失败并可重试，320/1440px 控件无裁切且可下载。`)
+    console.log(`图片格式浏览器回归通过：真实 Chrome ${browser.version()} 的 JPG/PNG/WebP 文件头与 ZIP 内容正确，编码回退可重试，调整尺寸和透明度后检查下载像素，四种屏宽控件均可用。`)
   } finally {
     await browser.close()
     await fs.rm(tempDir, { recursive: true, force: true })

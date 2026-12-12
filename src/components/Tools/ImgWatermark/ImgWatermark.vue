@@ -2,6 +2,7 @@
  * @file ImgWatermark.vue
  * @description 图片批量水印工具组件，支持自定义文字、图片水印
  * @author UIED技术团队
+ * @copyright Tomda (https://www.tomda.top)
  * @copyright UIED技术团队 (https://fsuied.com)
  * @createDate 2024-12-22
  *
@@ -15,15 +16,13 @@
 -->
 
 <script setup lang="ts">
-import type { UploadProps, UploadRawFile, UploadFile } from 'element-plus'
 import { ElMessage } from 'element-plus'
-import { genFileId } from 'element-plus'
-import DetailHeader from '@/components/Layout/DetailHeader/DetailHeader.vue'
-import ToolDetail from '@/components/Layout/ToolDetail/ToolDetail.vue'
-import ToolsRecommend from '@/components/Common/ToolsRecommend.vue'
+import { ref, watch, onUnmounted } from 'vue'
 import { useRoute } from 'vue-router'
-import JSZip from 'jszip'
-import { ref, computed, watch, onMounted } from '@vue/runtime-core'
+import FileUploadZone from '@/components/Common/FileUploadZone.vue'
+import ToolsRecommend from '@/components/Common/ToolsRecommend.vue'
+import { createConvertedImageNames, encodeImageCanvas } from '@/utils/imageFormatConversion'
+import { buildMediaArchive, downloadMediaBlob } from '@/utils/mediaArchive'
 
 const route = useRoute()
 
@@ -34,15 +33,16 @@ const info = {
 }
 
 // 状态管理
-const fileList = ref<UploadFile[]>([]) // 上传的文件列表
+const fileList = ref<File[]>([])
 const watermarkText = ref('') // 水印文字
 const watermarkImage = ref<File | null>(null) // 水印图片
 const watermarkPosition = ref('bottomRight') // 水印位置
 const watermarkOpacity = ref(0.5) // 水印透明度
 const watermarkSize = ref(30) // 水印大小
-const processedImages = ref<string[]>([]) // 处理后的图片列表
-const dataFileRef = ref() // 上传组件引用
-const isDragging = ref(false) // 拖拽状态
+const processedImages = ref<{ name: string; blob: Blob; url: string }[]>([])
+const resultMessage = ref('')
+let disposed = false
+let revision = 0
 const isProcessing = ref(false) // 处理状态
 const watermarkType = ref('text') // 水印类型：text/image
 const watermarkDensity = ref(1.5) // 水印密度，默认1.5
@@ -102,349 +102,214 @@ const faqs = [
   }
 ]
 
-/**
- * 处理图片上传
- * @param params 上传参数
- */
-const handleFileUpload = async (params: { file: File }) => {
+const MAX_FILES = 50
+const MAX_IMAGE_BYTES = 20 * 1024 * 1024
+
+/** 合并选择和拖放入口，对图片格式、字节数与批次容量使用同一套校验。 */
+function addFiles(incoming: File[]) {
+  if (isProcessing.value) return
+  const accepted: File[] = []
+  for (const file of incoming) {
+    if (!file.type.startsWith('image/') || !file.size || file.size > MAX_IMAGE_BYTES) {
+      ElMessage.warning(`无法加入「${file.name}」，请选择 20 MB 以内的有效图片`)
+      continue
+    }
+    if (fileList.value.length + accepted.length >= MAX_FILES) {
+      ElMessage.warning(`单批最多支持 ${MAX_FILES} 张图片`)
+      break
+    }
+    accepted.push(file)
+  }
+  if (accepted.length) fileList.value = [...fileList.value, ...accepted]
+}
+
+/** 从本地文件解码图片，失败或长时间无法读取时结束当前文件。 */
+async function decodeLocalImage(file: File) {
+  const image = new Image()
+  const url = URL.createObjectURL(file)
+  let timer: ReturnType<typeof setTimeout> | undefined
   try {
-    const file = params.file
-    if (!file || !file.type.startsWith('image/')) {
-      ElMessage.error('请上传图片文件')
-      return
-    }
-    fileList.value.push({
-      name: file.name,
-      raw: file,
-      uid: genFileId()
-    } as UploadFile)
-  } catch (error) {
-    console.error('图片上传失败:', error)
-    ElMessage.error('图片上传失败，请重试')
+    image.src = url
+    await Promise.race([
+      image.decode(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('图片读取超时')), 30_000)
+      })
+    ])
+    if (!image.naturalWidth || !image.naturalHeight) throw new Error('图片尺寸无效')
+    return image
+  } finally {
+    clearTimeout(timer)
+    URL.revokeObjectURL(url)
   }
 }
 
-/**
- * 处理超出上传限制
- */
-const handleExceed: UploadProps['onExceed'] = (files: File[], uploadFiles: UploadFile[]) => {
-  ElMessage.warning(`单次最多上传50张图片`)
-}
-
-/**
- * 处理拖拽上传
- */
-const handleDrop = (e: DragEvent) => {
-  e.preventDefault()
-  isDragging.value = false
-
-  const files = e.dataTransfer?.files
-  if (files) {
-    Array.from(files).forEach(file => {
-      if (file.type.startsWith('image/')) {
-        handleFileUpload({ file: file as Blob as File })
-      }
-    })
+/** 捕获本批次配置和水印文件，确保所有图片使用相同的设置。 */
+function snapshotSettings() {
+  return {
+    text: watermarkText.value.trim(),
+    position: watermarkPosition.value,
+    opacity: watermarkOpacity.value,
+    size: watermarkSize.value,
+    density: watermarkDensity.value
   }
 }
 
-/**
- * 添加水印到图片
- * @param image 原始图片
- * @returns Promise<string> 处理后的图片base64
- */
-const addWatermark = (image: HTMLImageElement): Promise<string> => {
-  return new Promise((resolve) => {
-    const canvas = document.createElement('canvas')
+/** 将文本或已解码的图片水印绘到原图上，返回经过文件头校验的 PNG。 */
+async function addWatermark(image: HTMLImageElement, settings: ReturnType<typeof snapshotSettings>, logo?: HTMLImageElement) {
+  const canvas = document.createElement('canvas')
+  canvas.width = image.naturalWidth
+  canvas.height = image.naturalHeight
+  try {
+    if (canvas.width * canvas.height > 32_000_000) throw new Error('图片像素过大')
     const ctx = canvas.getContext('2d')
-    if (!ctx) {
-      resolve(canvas.toDataURL('image/png', 0.9))
-      return
-    }
-
-    canvas.width = image.naturalWidth
-    canvas.height = image.naturalHeight
-
-    // 绘制原图
+    if (!ctx) throw new Error('无法创建图片画布')
     ctx.drawImage(image, 0, 0)
-
-    if (watermarkType.value === 'text' && watermarkText.value) {
-      // 设置文字样式
-      ctx.font = `${watermarkSize.value}px Arial`
-      ctx.fillStyle = `rgba(0, 0, 0, ${watermarkOpacity.value})`
-      ctx.globalAlpha = 1
-
-      const textWidth = ctx.measureText(watermarkText.value).width
-      const textHeight = watermarkSize.value
-
-      if (watermarkPosition.value === 'tile') {
-        // 保存当前上下文状态
-        ctx.save()
-
-        // 设置旋转角度（45度）
-        const angle = Math.PI / 4
-
-        // 使用密度参数计算间距
-        const spacing = Math.max(textWidth, textHeight) * watermarkDensity.value
-
-        // 计算需要重复的次数（增加覆盖范围）
-        const repeatX = Math.ceil(canvas.width * 2 / spacing)
-        const repeatY = Math.ceil(canvas.height * 2 / spacing)
-
-        // 调整起始偏移，使边缘也能覆盖到
-        const offsetX = -spacing / 2
-        const offsetY = -spacing / 2
-
-        // 循环绘制水印
-        for (let i = 0; i < repeatX; i++) {
-          for (let j = 0; j < repeatY; j++) {
-            const x = offsetX + i * spacing
-            const y = offsetY + j * spacing
-
-            ctx.translate(x, y)
-            ctx.rotate(angle)
-            ctx.fillText(watermarkText.value, 0, 0)
-            ctx.rotate(-angle)
-            ctx.translate(-x, -y)
-          }
-        }
-
-        // 恢复上下文状态
-        ctx.restore()
-      } else {
-        // 单个水印位置逻辑
-        let x = 0, y = 0
-        const padding = 20
-
-        switch (watermarkPosition.value) {
-          case 'topLeft':
-            x = padding
-            y = padding + watermarkSize.value
-            break
-          case 'topRight':
-            x = canvas.width - textWidth - padding
-            y = padding + watermarkSize.value
-            break
-          case 'bottomLeft':
-            x = padding
-            y = canvas.height - padding
-            break
-          case 'bottomRight':
-            x = canvas.width - textWidth - padding
-            y = canvas.height - padding
-            break
-          case 'center':
-            x = (canvas.width - textWidth) / 2
-            y = canvas.height / 2
-            break
-        }
-
-        ctx.fillText(watermarkText.value, x, y)
-      }
-      resolve(canvas.toDataURL('image/png', 0.9))
-    } else if (watermarkType.value === 'image' && watermarkImage.value) {
-      // 创建水印图片对象
-      const watermarkImg = new Image()
-      watermarkImg.onload = () => {
-        // 计算水印图片的大小
-        const maxSize = watermarkSize.value
-        const scale = Math.min(maxSize / watermarkImg.width, maxSize / watermarkImg.height)
-        const width = watermarkImg.width * scale
-        const height = watermarkImg.height * scale
-
-        ctx.globalAlpha = watermarkOpacity.value
-
-        if (watermarkPosition.value === 'tile') {
-          // 保存当前上下文状态
+    ctx.fillStyle = '#000'
+    ctx.font = `${settings.size}px Arial`
+    ctx.textBaseline = 'top'
+    ctx.globalAlpha = settings.opacity
+    const ratio = logo ? settings.size / Math.max(logo.naturalWidth, logo.naturalHeight) : 1
+    const width = logo ? logo.naturalWidth * ratio : ctx.measureText(settings.text).width
+    const height = logo ? logo.naturalHeight * ratio : settings.size
+    /** 在已计算的位置绘制一次，文字和图标共用同一布局。 */
+    const draw = (x: number, y: number) => {
+      if (logo) ctx.drawImage(logo, x, y, width, height)
+      else ctx.fillText(settings.text, x, y)
+    }
+    if (settings.position === 'tile') {
+      const minSpacing = Math.sqrt(canvas.width * canvas.height / 3000)
+      const spacing = Math.max(Math.max(width, height) * settings.density, minSpacing)
+      for (let y = -spacing / 2; y < canvas.height; y += spacing) {
+        for (let x = -spacing / 2; x < canvas.width + spacing; x += spacing) {
           ctx.save()
-
-          // 设置旋转角度（45度）
-          const angle = Math.PI / 4
-
-          // 使用密度参数计算间距
-          const spacing = Math.max(width, height) * watermarkDensity.value
-
-          // 计算需要重复的次数
-          const repeatX = Math.ceil(canvas.width * 2 / spacing)
-          const repeatY = Math.ceil(canvas.height * 2 / spacing)
-
-          // 调整起始偏移
-          const offsetX = -spacing / 2
-          const offsetY = -spacing / 2
-
-          // 循环绘制水印
-          for (let i = 0; i < repeatX; i++) {
-            for (let j = 0; j < repeatY; j++) {
-              const x = offsetX + i * spacing
-              const y = offsetY + j * spacing
-
-              ctx.translate(x, y)
-              ctx.rotate(angle)
-              ctx.drawImage(watermarkImg, -width / 2, -height / 2, width, height)
-              ctx.rotate(-angle)
-              ctx.translate(-x, -y)
-            }
-          }
-
-          // 恢复上下文状态
+          ctx.translate(x, y)
+          ctx.rotate(Math.PI / 4)
+          draw(0, 0)
           ctx.restore()
-        } else {
-          // 单个水印位置逻辑
-          let x = 0, y = 0
-          const padding = 20
-
-          switch (watermarkPosition.value) {
-            case 'topLeft':
-              x = padding
-              y = padding
-              break
-            case 'topRight':
-              x = canvas.width - width - padding
-              y = padding
-              break
-            case 'bottomLeft':
-              x = padding
-              y = canvas.height - height - padding
-              break
-            case 'bottomRight':
-              x = canvas.width - width - padding
-              y = canvas.height - height - padding
-              break
-            case 'center':
-              x = (canvas.width - width) / 2
-              y = (canvas.height - height) / 2
-              break
-          }
-
-          ctx.drawImage(watermarkImg, x, y, width, height)
         }
-
-        resolve(canvas.toDataURL('image/png', 0.9))
-      }
-
-      watermarkImg.src = URL.createObjectURL(watermarkImage.value)
-      watermarkImg.onerror = () => {
-        console.error('水印图片加载失败')
-        resolve(canvas.toDataURL('image/png', 0.9))
       }
     } else {
-      resolve(canvas.toDataURL('image/png', 0.9))
+      const padding = Math.min(20, Math.max(0, (canvas.width - width) / 2), Math.max(0, (canvas.height - height) / 2))
+      const right = Math.max(0, canvas.width - width - padding)
+      const bottom = Math.max(0, canvas.height - height - padding)
+      const positions: Record<string, [number, number]> = {
+        topLeft: [padding, padding], topRight: [right, padding],
+        bottomLeft: [padding, bottom], bottomRight: [right, bottom],
+        center: [Math.max(0, (canvas.width - width) / 2), Math.max(0, (canvas.height - height) / 2)]
+      }
+      draw(...positions[settings.position])
     }
-  })
+    return await encodeImageCanvas(canvas, 'png', 1)
+  } finally {
+    canvas.width = 1
+    canvas.height = 1
+  }
 }
 
-/**
- * 处理所有图片
- */
-const processImages = async () => {
-  if (fileList.value.length === 0) {
-    ElMessage.warning('请先上传图片')
+/** 释放旧结果的预览地址，防止配置更改后仍可下载上一批产物。 */
+function clearResults() {
+  for (const image of processedImages.value) URL.revokeObjectURL(image.url)
+  processedImages.value = []
+}
+watch([fileList, watermarkType, watermarkText, watermarkImage, watermarkPosition, watermarkOpacity, watermarkSize, watermarkDensity], () => {
+  revision++
+  if (processedImages.value.length) resultMessage.value = '设置或图片已更改，请重新添加水印。'
+  clearResults()
+})
+
+/** 逐张处理批次，坏图单独报错，其余图片继续生成。 */
+async function processImages() {
+  if (isProcessing.value || !fileList.value.length || disposed) return
+  const settings = snapshotSettings()
+  const logoFile = watermarkType.value === 'image' ? watermarkImage.value : null
+  if (watermarkType.value === 'image' && !logoFile) {
+    ElMessage.warning('请先选择水印图片')
     return
   }
-
-  if (watermarkType.value === 'text' && !watermarkText.value) {
+  if (watermarkType.value === 'text' && !settings.text) {
     ElMessage.warning('请输入水印文字')
     return
   }
 
+  const batch = [...fileList.value]
+  const current = revision
+  const filenames = createConvertedImageNames(batch.map(file => ({ name: `watermarked_${file.name}`, format: 'png' })))
+  const failed: string[] = []
+  clearResults()
+  resultMessage.value = ''
+  isProcessing.value = true
   try {
-    isProcessing.value = true
-    processedImages.value = []
-
-    for (const file of fileList.value) {
-      if (file.raw) {
-        const reader = new FileReader()
-        await new Promise((resolve) => {
-          reader.onload = async (e) => {
-            const img = new Image()
-            img.onload = async () => {
-              const processedImage = await addWatermark(img)
-              processedImages.value.push(processedImage)
-              resolve(null)
-            }
-            img.src = e.target?.result as string
-          }
-          reader.readAsDataURL(file.raw as Blob)
-        })
+    const logo = logoFile ? await decodeLocalImage(logoFile) : undefined
+    for (const [index, file] of batch.entries()) {
+      if (disposed || revision !== current) return
+      try {
+        const source = await decodeLocalImage(file)
+        if (disposed || revision !== current) return
+        const blob = await addWatermark(source, settings, logo)
+        if (disposed || revision !== current) return
+        processedImages.value.push({ blob, name: filenames[index], url: URL.createObjectURL(blob) })
+      } catch (error) {
+        failed.push(`${file.name}（${error instanceof Error && error.message === '图片像素过大' ? '图片像素过大' : '无法解码或生成 PNG'}）`)
       }
     }
-
-    ElMessage.success('图片处理完成')
-  } catch (error) {
-    console.error('图片处理失败:', error)
-    ElMessage.error('图片处理失败，请重试')
+    if (disposed || revision !== current) return
+    if (failed.length) {
+      resultMessage.value = `成功 ${processedImages.value.length} 张。无法处理：${failed.join('、')}`
+    } else {
+      resultMessage.value = `已处理 ${processedImages.value.length} 张图片。`
+    }
+  } catch {
+    if (!disposed) resultMessage.value = '水印图片无法读取，请换一张后重试。'
   } finally {
     isProcessing.value = false
   }
 }
 
-/**
- * 下载处理后的图片
- */
-const downloadImages = async () => {
-  if (processedImages.value.length === 0) {
-    ElMessage.warning('请先处理图片')
+/** 直接打包成功的 PNG，离开页面后忽略迟到的压缩包。 */
+async function downloadImages() {
+  if (isProcessing.value || !processedImages.value.length || disposed) return
+  const current = revision
+  isProcessing.value = true
+  try {
+    const archive = await buildMediaArchive(processedImages.value, 'watermarked_images')
+    if (!disposed && revision === current) downloadMediaBlob(archive, 'watermarked_images.zip')
+  } catch {
+    if (!disposed) ElMessage.error('图片打包下载失败，请重试')
+  } finally {
+    isProcessing.value = false
+  }
+}
+
+/** 清除原图队列和旧结果提示。 */
+function clearImages() {
+  if (isProcessing.value) return
+  fileList.value = []
+  clearResults()
+  resultMessage.value = ''
+}
+
+/** 移除一张原图，所有结果会按当前输入重新计算。 */
+function removeFile(index: number) {
+  if (!isProcessing.value) fileList.value = fileList.value.filter((_, position) => position !== index)
+}
+
+/** 替换水印图及其预览，回收前一次使用的对象地址。 */
+function setWatermarkImage(file: File | null) {
+  if (isProcessing.value) return
+  if (file && (!file.type.startsWith('image/') || !file.size || file.size > MAX_IMAGE_BYTES)) {
+    ElMessage.warning('请选择 20 MB 以内的水印图片')
     return
   }
-
-  try {
-    isProcessing.value = true
-    const zip = new JSZip()
-    const folder = zip.folder('watermarked_images')
-
-    processedImages.value.forEach((imgData, index) => {
-      const data = imgData.split('base64,')[1]
-      folder?.file(`watermarked_${index + 1}.png`, data, { base64: true })
-    })
-
-    const content = await zip.generateAsync({ type: 'blob' })
-    const link = document.createElement('a')
-    link.href = URL.createObjectURL(content)
-    link.download = 'watermarked_images.zip'
-    document.body.appendChild(link)
-    link.click()
-    document.body.removeChild(link)
-
-    ElMessage.success('图片打包下载成功')
-  } catch (error) {
-    console.error('图片下载失败:', error)
-    ElMessage.error('图片打包下载失败，请重试')
-  } finally {
-    isProcessing.value = false
-  }
+  if (watermarkImagePreview.value) URL.revokeObjectURL(watermarkImagePreview.value)
+  watermarkImage.value = file
+  watermarkImagePreview.value = file ? URL.createObjectURL(file) : ''
 }
 
-/**
- * 清除图片
- */
-const clearImages = () => {
-  fileList.value = []
-  processedImages.value = []
-}
-
-/**
- * 处理水印图片上传
- * @param params 上传参数
- */
-const handleWatermarkImageUpload = (params: { file: File }) => {
-  try {
-    const file = params.file
-    if (!file || !file.type.startsWith('image/')) {
-      ElMessage.error('请上传图片文件')
-      return
-    }
-    watermarkImage.value = file
-    watermarkImagePreview.value = URL.createObjectURL(file)
-    ElMessage.success('水印图片上传成功')
-  } catch (error) {
-    console.error('水印图片上传失败:', error)
-    ElMessage.error('水印图片上传失败，请重试')
-  }
-}
-
-// 组件挂载完成
-onMounted(() => {
-  // 初始化操作（如果需要）
+onUnmounted(() => {
+  disposed = true
+  clearResults()
+  if (watermarkImagePreview.value) URL.revokeObjectURL(watermarkImagePreview.value)
 })
 </script>
 
@@ -454,46 +319,41 @@ onMounted(() => {
       <!-- 标题区域 -->
       <div class="bg-white rounded-xl p-8 mb-4 shadow-sm">
         <div class="text-center mb-8 relative">
-          <h2 class="text-4xl font-bold mb-3 relative inline-flex flex-col items-center">
+          <h1 class="text-4xl font-bold mb-3 relative inline-flex flex-col items-center">
             <div class="relative px-12">
               <span class="text-gray-800 hover:text-gray-600 transition-colors duration-300">{{ $ensureFreeToolTitle(info.title) }}</span>
             </div>
-          </h2>
+          </h1>
           <p class="text-gray-500 text-sm mt-6">{{ info.subtitle }}</p>
         </div>
 
         <!-- 上传区域 -->
         <div class="grid grid-cols-1 gap-8">
           <div class="bg-white border border-gray-200 rounded-lg p-6">
-            <div
-              class="relative border border-dashed rounded-lg min-h-[200px] flex flex-col items-center justify-center transition-colors duration-200 bg-gray-50"
-              :class="isDragging ? 'border-blue-500 bg-blue-50' : 'border-gray-200 hover:border-blue-400'"
-              @drop.prevent="handleDrop" @dragover.prevent="isDragging = true" @dragleave.prevent="isDragging = false">
-              <el-upload v-model:file-list="fileList" class="upload-area" ref="dataFileRef" accept="image/*"
-                :auto-upload="false"
-                :on-change="(uploadFile: UploadFile) => handleFileUpload({ file: uploadFile.raw as File })"
-                :on-exceed="handleExceed" :limit="50" multiple drag>
-                <div class="text-center px-4">
-                  <div class="w-8 h-8 mb-2 mx-auto">
-                    <svg class="w-full h-full text-gray-300" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"
-                        d="M12 6v6m0 0v6m0-6h6m-6 0H6" />
-                    </svg>
-                  </div>
-                  <div class="text-sm font-medium text-gray-600 mb-1">点击或拖拽图片到这里</div>
-                  <p class="text-xs text-gray-400">支持批量上传，单次最多50张图片</p>
-                </div>
-              </el-upload>
-            </div>
+            <FileUploadZone
+              title="选择或拖入图片"
+              description="支持 JPG、PNG、WebP 等常见格式"
+              hint="单张不超过 20 MB，每批最多 50 张"
+              aria-label="选择要添加水印的图片"
+              accept="image/*" multiple :disabled="isProcessing"
+              @files="addFiles"
+            />
+            <ul v-if="fileList.length" class="mt-4 max-h-44 overflow-y-auto divide-y divide-gray-100">
+              <li v-for="(file, index) in fileList" :key="index" class="flex items-center justify-between gap-3 py-2">
+                <span class="min-w-0 break-all text-sm">{{ file.name }}</span>
+                <button type="button" class="shrink-0 px-3 py-2 text-sm text-gray-600" :disabled="isProcessing"
+                  :aria-label="`移除 ${file.name}`" @click="removeFile(index)">移除</button>
+              </li>
+            </ul>
           </div>
 
           <!-- 水印设置区域 -->
           <div class="bg-white border border-gray-200 rounded-lg p-6">
-            <div class="flex items-center justify-between mb-4">
+            <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
               <h3 class="text-base font-medium text-gray-700">水印设置</h3>
-              <div class="flex space-x-3">
+              <div class="flex flex-wrap items-center gap-y-2">
                 <el-button type="primary" @click="processImages" :loading="isProcessing"
-                  class="!bg-blue-500 hover:!bg-blue-600 transition-colors duration-300">
+                  :disabled="fileList.length === 0">
                   添加水印
                 </el-button>
                 <el-button @click="downloadImages" :disabled="processedImages.length === 0 || isProcessing">
@@ -505,9 +365,9 @@ onMounted(() => {
               </div>
             </div>
 
-            <div class="space-y-6">
+            <fieldset class="space-y-6 min-w-0" :disabled="isProcessing">
               <!-- 水印类型选择 -->
-              <div class="grid grid-cols-2 gap-4">
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label class="block text-sm font-medium text-gray-700 mb-2">水印类型</label>
                   <el-radio-group v-model="watermarkType" class="flex space-x-4">
@@ -518,7 +378,7 @@ onMounted(() => {
               </div>
 
               <!-- 水印内容设置 -->
-              <div v-if="watermarkType === 'text'" class="grid grid-cols-2 gap-4">
+              <div v-if="watermarkType === 'text'" class="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label class="block text-sm font-medium text-gray-700 mb-2">水印文字</label>
                   <el-input v-model="watermarkText" placeholder="请输入水印文字" />
@@ -528,28 +388,15 @@ onMounted(() => {
                   <el-slider v-model="watermarkSize" :min="12" :max="72" />
                 </div>
               </div>
-              <div v-else class="grid grid-cols-2 gap-4">
+              <div v-else class="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label class="block text-sm font-medium text-gray-700 mb-2">水印图片</label>
                   <div class="space-y-2">
-                    <el-upload class="w-full" accept="image/*" :auto-upload="false" :show-file-list="false"
-                      :on-change="(uploadFile: UploadFile) => handleWatermarkImageUpload({ file: uploadFile.raw as File })">
-                      <el-button type="primary"
-                        class="w-full !bg-blue-500 hover:!bg-blue-600 transition-colors duration-300">选择水印图片</el-button>
-                    </el-upload>
-                    <div v-if="watermarkImagePreview" class="relative w-20 h-20 border rounded-lg overflow-hidden">
-                      <img :src="watermarkImagePreview" class="w-full h-full object-contain" />
-                      <div
-                        class="absolute top-0 right-0 p-1 cursor-pointer bg-red-500 hover:bg-red-600 text-white rounded-bl-lg"
-                        @click="() => {
-                          watermarkImage = null;
-                          watermarkImagePreview = '';
-                        }">
-                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
-                            d="M6 18L18 6M6 6l12 12" />
-                        </svg>
-                      </div>
+                    <FileUploadZone title="选择水印图片" size="compact" accept="image/*" :disabled="isProcessing"
+                      @files="setWatermarkImage($event[0])" />
+                    <div v-if="watermarkImagePreview" class="flex items-center gap-3">
+                      <img :src="watermarkImagePreview" alt="水印预览" class="h-16 w-16 object-contain" />
+                      <button type="button" class="px-3 py-2 text-sm text-gray-600" @click="setWatermarkImage(null)">移除水印</button>
                     </div>
                   </div>
                 </div>
@@ -560,7 +407,7 @@ onMounted(() => {
               </div>
 
               <!-- 通用设置 -->
-              <div class="grid grid-cols-2 gap-4">
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label class="block text-sm font-medium text-gray-700 mb-2">水印位置</label>
                   <el-select v-model="watermarkPosition" class="w-full">
@@ -585,7 +432,8 @@ onMounted(() => {
                   }" />
                 </div>
               </div>
-            </div>
+            </fieldset>
+            <p v-if="resultMessage" class="mt-4 text-sm text-gray-700" role="status">{{ resultMessage }}</p>
           </div>
 
           <!-- 预览区域 -->
@@ -593,7 +441,7 @@ onMounted(() => {
             <h4 class="text-base font-medium text-gray-700 mb-4">处理结果预览</h4>
             <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
               <div v-for="(img, index) in processedImages" :key="index" class="relative aspect-square">
-                <img :src="img" class="w-full h-full object-cover rounded-lg" />
+                <img :src="img.url" :alt="img.name" class="w-full h-full object-contain rounded-lg" loading="lazy" />
               </div>
             </div>
           </div>
@@ -647,27 +495,6 @@ onMounted(() => {
 </template>
 
 <style scoped>
-/* 上传组件样式 */
-.upload-area {
-  width: 100%;
-  height: 100%;
-}
-
-.upload-area :deep(.el-upload) {
-  width: 100%;
-  height: 100%;
-}
-
-.upload-area :deep(.el-upload-dragger) {
-  width: 100%;
-  height: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border: none;
-  background: transparent;
-}
-
 /* 预览图片样式 */
 img {
   max-width: 100%;

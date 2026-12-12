@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent } from 'vue'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import ImageJoiner from './ImageJoiner.vue'
+import { threeTaskSchedules } from '@/testing/taskSchedules'
 
 const messages = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }))
 vi.mock('vue-router', () => ({ useRoute: () => ({ path: '/tools/image-joiner' }) }))
@@ -117,6 +118,46 @@ beforeEach(() => {
 afterEach(() => { view?.unmount(); view = undefined; vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
 describe('图片拼接的单次绘制与读取生命周期', () => {
+  it.each(threeTaskSchedules)('按 $order 解码，失败掩码 $mask，预览和导出等序且成功帧恰好绘制一次', async ({ order, failed }) => {
+    mountPage()
+    await upload(['one.png', 'two.png', 'three.png'])
+    for (const index of order) {
+      const image = images[index]
+      image.width = 83 + index
+      image.height = 60 - index
+      if (failed[index]) image.onerror!()
+      else image.onload!()
+      await flushPromises()
+    }
+    const entries = images.filter((_, index) => !failed[index])
+    expect(images).toHaveLength(3)
+    if (!entries.length) {
+      expect(canvases).toHaveLength(0)
+      expect(download).toBeUndefined()
+      return
+    }
+    const width = Math.max(...entries.map(image => image.width))
+    const height = entries.reduce((sum, image) => sum + image.height, 0)
+    const preview = canvases.at(-1)!
+    await button('生成并下载').trigger('click')
+    await flushPromises()
+    expect(download).toBeDefined()
+    const output = canvases.at(-1)!
+    expect(output).not.toBe(preview)
+    for (const { canvas, drawImage } of [preview, output]) {
+      expect([canvas.width, canvas.height]).toEqual([width, height])
+      expect(drawImage).toHaveBeenCalledTimes(entries.length)
+      let bottom = 0
+      for (const [i, [image, left, top]] of drawImage.mock.calls.entries()) {
+        expect(image).toBe(entries[i])
+        expect(left * 2 + image.width).toBe(width)
+        expect(top).toBe(bottom)
+        bottom += image.height
+      }
+      expect(bottom).toBe(height)
+    }
+  })
+
   it('透明图片一次预览仅绘制一次，不重复创建加载器或叠色', async () => {
     mountPage()
     await upload(['alpha.png'])

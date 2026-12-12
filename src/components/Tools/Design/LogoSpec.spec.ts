@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, h } from 'vue'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import LogoSpec from './LogoSpec.vue'
+import { threeTaskSchedules } from '@/testing/taskSchedules'
 
 const runtime = vi.hoisted(() => ({
   warning: vi.fn(), error: vi.fn(), success: vi.fn(), render: vi.fn(), loadCanvas: vi.fn(), loadPdf: vi.fn(),
@@ -215,6 +216,28 @@ describe('Logo 规范预览与 PDF 导出', () => {
 })
 
 describe('Logo 文件读取时序', () => {
+  it.each(threeTaskSchedules)('同名文件读取 $order 失败掩码 $mask 时只有最新读取能改变预览和提示', async ({ order, failed }) => {
+    const readers = controlFileReads()
+    mountTool()
+    const callbacks = []
+    for (let i = 0; i < 3; i++) {
+      await chooseLogo(logoFile('same.png'))
+      const { onload, onerror } = readers[i]
+      callbacks.push(failed[i] ? onerror! : () => onload!({ target: { result: 'data:image/png;base64,' + i } }))
+    }
+    let done = false
+    for (const index of order) {
+      callbacks[index]()
+      await flushPromises()
+      done ||= index === 2
+      const preview = view!.find('img[alt="Logo预览"]')
+      expect(preview.exists()).toBe(done && !failed[2])
+      if (preview.exists()) expect(preview.attributes('src')).toBe('data:image/png;base64,2')
+      expect(view!.find('[role="status"]').exists()).toBe(!done)
+      expect(runtime.error).toHaveBeenCalledTimes(Number(done && failed[2]))
+    }
+  })
+
   it('选择 A 后再选 B，只接收 B 的结果，取消后到达的 A 回调不覆盖预览', async () => {
     const readers = controlFileReads()
     mountTool()

@@ -87,3 +87,26 @@ describe('Favicon 多尺寸导出', () => {
     await expect(createFaviconExport(source, 'png', [16])).rejects.toThrow('图片编码失败')
   })
 })
+
+it('属性｜六种尺寸所有非空子集的逆序与重复选择均只导出所选文件，ICO 目录与内嵌 PNG 一致', async () => {
+  const sizes = [16, 32, 48, 64, 128, 256]
+  for (let mask = 1; mask < 64; mask++) for (const format of ['png', 'ico'] as const) {
+    const expected = sizes.filter((_, bit) => mask & (1 << bit))
+    const result = await createFaviconExport(source, format, [...expected, ...expected].reverse())
+    expect(result.sizes).toEqual(expected)
+    expect(result.isArchive).toBe(format === 'ico' || expected.length > 1)
+    const bytes = await result.blob.arrayBuffer()
+    const zip = result.isArchive ? await JSZip.loadAsync(bytes) : null
+    const files = expected.map(n => 'favicon-' + n + 'x' + n + '.' + format)
+    expect(zip ? Object.keys(zip.files) : [result.filename]).toEqual(files)
+    for (const [i, name] of files.entries()) {
+      const view = new DataView(zip ? await zip.file(name)!.async('arraybuffer') : bytes)
+      const offset = format === 'png' ? 0 : view.getUint32(18, true)
+      if (format === 'ico') {
+        expect(view.getUint8(6) || 256).toBe(expected[i])
+        expect(offset + view.getUint32(14, true)).toBe(view.byteLength)
+      }
+      expect([view.getUint32(offset + 16), view.getUint32(offset + 20)]).toEqual([expected[i], expected[i]])
+    }
+  }
+})

@@ -1,5 +1,5 @@
 /**
- * @description 用本地 A4 文件回归水印预览、平铺、真实下载及独立 Poppler 渲染。
+ * @description 回归 PDF 水印和页码的预览、真实下载及独立 Poppler 渲染。
  * @copyright Tomda (https://www.tomda.top)
  * @copyright UIED技术团队 (https://fsuied.com)
  * @author UIED技术团队
@@ -11,17 +11,17 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 import { execFile } from 'node:child_process'
 import { chromium } from 'playwright'
-import { PDFDocument, StandardFonts, degrees } from 'pdf-lib'
+import { PDFDict, PDFDocument, PDFName, StandardFonts, degrees } from 'pdf-lib'
 
 const runFile = promisify(execFile)
 const baseUrl = (process.env.UIED_PDF_SMOKE_BASE_URL || 'http://127.0.0.1:5179').replace(/\/+$/, '')
 const outputDir = path.resolve(process.env.UIED_PDF_WATERMARK_OUTPUT_DIR || 'output/playwright/pdf-watermark')
 
-/** 生成两页 A4 样本，第二页带旋转及裁剪框以核对预览与阅读器坐标。 */
+/** 生成三页 A4 样本，第二页带旋转及裁剪框，第三页与第一页同尺寸以验证资源复用。 */
 const createFixture = async () => {
   const pdf = await PDFDocument.create()
   const font = await pdf.embedFont(StandardFonts.Helvetica)
-  for (let index = 1; index <= 2; index++) {
+  for (let index = 1; index <= 3; index++) {
     const page = pdf.addPage([595.28, 841.89])
     page.drawText(`UIED A4 source page ${index}`, { x: 50, y: 760, size: 14, font })
     if (index === 2) {
@@ -117,10 +117,16 @@ const checkDownload = async (page, name, pageNumber = 1) => {
   const pdfPath = path.join(outputDir, `${name}.pdf`)
   await download.saveAs(pdfPath)
   const pdf = await PDFDocument.load(await fs.readFile(pdfPath))
-  assert.equal(pdf.getPageCount(), 2)
+  assert.equal(pdf.getPageCount(), 3)
   assert.equal(pdf.getPage(0).getWidth(), 595.28)
   assert.equal(pdf.getPage(0).getHeight(), 841.89)
   assert.equal(pdf.getPage(1).getRotation().angle, 90)
+  const imageReferences = [0, 2].map(index => {
+    const images = pdf.getPage(index).node.Resources().lookup(PDFName.of('XObject'), PDFDict)
+    assert.equal(images.keys().length, 1)
+    return images.get(images.keys()[0]).toString()
+  })
+  assert.equal(imageReferences[0], imageReferences[1], '同尺寸页面应共享水印的图片资源')
   const prefix = path.join(outputDir, `${name}-reader`)
   await runFile(process.env.UIED_PDFTOPPM_BIN || 'pdftoppm', ['-f', String(pageNumber), '-l', String(pageNumber), '-r', '72', '-cropbox', '-singlefile', '-png', pdfPath, prefix])
   const rendered = `data:image/png;base64,${(await fs.readFile(`${prefix}.png`)).toString('base64')}`
@@ -129,6 +135,55 @@ const checkDownload = async (page, name, pageNumber = 1) => {
   assert.ok(result.overlap > 0.75, `${name} 预览与阅读器位置不符：${JSON.stringify(result)}`)
   console.log(`${name}: ${JSON.stringify(result)}`)
   return result
+}
+
+/** 导出不同旋转角度的裁剪页，用 Poppler 验证页码仍在可见底部且水平居中。 */
+const checkPageNumbers = async (page) => {
+  const source = await PDFDocument.create()
+  for (const angle of [0, 90, 180, 270]) {
+    const sheet = source.addPage([500, 700])
+    sheet.setCropBox(160, 170, 250, 300)
+    sheet.setRotation(degrees(angle))
+  }
+  await page.goto(`${baseUrl}/tools/pdf-page-number`, { waitUntil: 'networkidle' })
+  await page.locator('input[type="file"]').setInputFiles({
+    name: 'cropped-rotated.pdf', mimeType: 'application/pdf', buffer: Buffer.from(await source.save())
+  })
+  await page.getByText('第 1 / 4 页', { exact: true }).waitFor()
+  for (const width of [320, 375, 768, 1440]) {
+    await page.setViewportSize({ width, height: 1100 })
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `${width}px 页码工具有横向溢出`)
+    const [preview, overlay] = await page.locator('canvas[aria-label="PDF 页面预览"], canvas[aria-label="页码预览"]')
+      .evaluateAll(canvases => canvases.map(canvas => {
+        const { width, height } = canvas.getBoundingClientRect()
+        return { width, height }
+      }))
+    assert.ok(Math.abs(overlay.width - preview.width) < 0.1 && Math.abs(overlay.height - preview.height) < 0.1,
+      `${width}px 页码预览未与页面对齐`)
+  }
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByRole('button', { name: '添加页码并下载', exact: true }).click()
+  ])
+  assert.equal(await download.failure(), null)
+  const pdfPath = path.join(outputDir, 'cropped-rotated-page-numbers.pdf')
+  await download.saveAs(pdfPath)
+  const pdfToText = process.env.UIED_PDFTOTEXT_BIN || (process.env.UIED_PDFTOPPM_BIN
+    ? path.join(path.dirname(process.env.UIED_PDFTOPPM_BIN), 'pdftotext') : 'pdftotext')
+  const { stdout } = await runFile(pdfToText, ['-bbox', '-cropbox', pdfPath, '-'])
+  const pages = [...stdout.matchAll(/<page width="([\d.]+)" height="([\d.]+)">([\s\S]*?)<\/page>/g)]
+  assert.equal(pages.length, 4)
+  pages.forEach(([, cropWidth, cropHeight, content], index) => {
+    // pdftotext 坐标包含旋转，页元素的宽高仍为未旋转的裁剪框尺寸。
+    const [viewportWidth, viewportHeight] = index % 2 ? [Number(cropHeight), Number(cropWidth)] : [Number(cropWidth), Number(cropHeight)]
+    const word = content.match(/<word xMin="([\d.]+)" yMin="([\d.]+)" xMax="([\d.]+)" yMax="([\d.]+)">([1-4])<\/word>/)
+    assert.ok(word, `第 ${index + 1} 页缺少可见页码`)
+    const [, xMin, yMin, xMax, yMax, label] = word
+    assert.equal(label, String(index + 1))
+    assert.ok(Math.abs((Number(xMin) + Number(xMax)) / 2 - viewportWidth / 2) < 2, `第 ${label} 页页码未居中`)
+    assert.ok(viewportHeight - Number(yMax) > 15 && viewportHeight - Number(yMin) < 40, `第 ${label} 页页码未贴近底部`)
+    assert.ok(Number(yMax) - Number(yMin) > Number(xMax) - Number(xMin), `第 ${label} 页页码方向异常`)
+  })
 }
 
 /** 在实际 Chrome 完成 A4 居中、平铺、旋转裁剪页和桌面/窄屏回归。 */
@@ -166,14 +221,15 @@ const main = async () => {
       await page.screenshot({ path: path.join(outputDir, `tile-${width}.png`), fullPage: true })
     }
     await page.getByRole('button', { name: '下一页', exact: true }).click()
-    await page.getByText('第 2 / 2 页', { exact: true }).waitFor()
+    await page.getByText('第 2 / 3 页', { exact: true }).waitFor()
     await page.waitForFunction(() => {
       const canvas = document.querySelector('canvas[aria-label="PDF 页面预览"]')
       return canvas.width > canvas.height
     })
     await checkDownload(page, 'rotated-cropped-tile-50', 2)
+    await checkPageNumbers(page)
     assert.deepEqual(errors, [])
-    console.log(`PDF 水印浏览器回归通过：真实 Chrome、A4 字号 50 居中/多行多列平铺、预览与 Poppler 导出匹配、旋转裁剪页、320/1440px 无溢出。产物：${outputDir}`)
+    console.log(`PDF 编辑器浏览器回归通过：居中和平铺水印与 Poppler 导出匹配；同尺寸页面共用水印资源；四种旋转裁剪页页码均可读且居中。产物：${outputDir}`)
   } finally {
     await browser.close()
   }

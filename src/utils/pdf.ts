@@ -20,6 +20,17 @@ export const getPdfFileError = (file: File, maxSizeMB: number) => {
   }
   return ''
 }
+
+/** 取得与 PDF.js 一致的可见区域：裁剪框与媒体框的有效交集。 */
+export function getPdfVisiblePageBox(page: import('pdf-lib').PDFPage) {
+  const crop = page.getCropBox()
+  const media = page.getMediaBox()
+  const x = Math.max(crop.x, media.x)
+  const y = Math.max(crop.y, media.y)
+  const width = Math.min(crop.x + crop.width, media.x + media.width) - x
+  const height = Math.min(crop.y + crop.height, media.y + media.height) - y
+  return width > 0 && height > 0 ? { x, y, width, height } : media
+}
 /**
  * 按需加载 PDF.js 运行时
  * 首次调用时完成动态导入并配置 worker 地址，后续复用缓存 Promise

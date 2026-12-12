@@ -18,13 +18,9 @@
   <div class="min-h-screen">
     <div class="mx-auto">
       <!-- 主要内容区域 -->
-      <div class="bg-white rounded-xl p-8 mb-4 shadow-sm">
+      <div class="bg-white rounded-xl p-4 sm:p-8 mb-4 shadow-sm">
         <div class="text-center mb-8 relative">
-          <h2 class="text-4xl font-bold mb-3 relative inline-flex flex-col items-center">
-            <div class="relative px-12">
-              <span class="text-gray-800 hover:text-gray-600 transition-colors duration-300">{{ $ensureFreeToolTitle(info.title) }}</span>
-            </div>
-          </h2>
+          <h1 class="text-2xl sm:text-4xl font-bold mb-3 text-gray-800">{{ $ensureFreeToolTitle(info.title) }}</h1>
           <p class="text-gray-500 text-sm mt-6">{{ info.subtitle }}</p>
         </div>
 
@@ -44,23 +40,23 @@
 
         <!-- 图片转换工具区域 -->
         <div v-else class="space-y-4">
-          <div class="border rounded-lg p-6 bg-white">
+          <div class="border rounded-lg p-3 sm:p-6 bg-white">
             <!-- 顶部工具栏 -->
             <div class="mb-6 flex flex-col space-y-4">
-              <div class="flex items-center justify-between">
+              <div class="flex flex-wrap items-center justify-between gap-2">
                 <div class="flex items-center space-x-2">
-                  <h3 class="text-sm font-medium text-gray-700">图片格式转换工具</h3>
+                  <h2 class="text-sm font-medium text-gray-700">文件列表</h2>
                   <span class="text-xs text-gray-400">{{ images.length }}张图片</span>
                 </div>
                 <div class="flex items-center space-x-3">
                   <!-- 下载所有按钮 -->
-                  <button v-if="hasConvertedImages" @click="downloadAllImages"
-                    class="flex items-center space-x-2 bg-brand text-white px-4 py-2 rounded-lg hover:bg-brand-hover transition-colors shadow-sm">
+                  <button v-if="hasConvertedImages" type="button" @click="downloadAllImages" :disabled="isPackaging || isConverting"
+                    class="flex items-center space-x-2 bg-brand text-white px-4 py-2 rounded-lg hover:bg-brand-hover transition-colors shadow-sm disabled:opacity-60">
                     <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                       <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
                         d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
                     </svg>
-                    <span>下载全部</span>
+                    <span>{{ isPackaging ? '正在打包…' : '下载全部' }}</span>
                   </button>
                 </div>
               </div>
@@ -109,8 +105,8 @@
                 <p class="mt-3 text-xs text-gray-500" role="status">设置用于下一次转换；已有结果保持其标注格式，点击“开始转换”后才会更新。</p>
 
                 <div class="mt-4">
-                  <button @click="convertAllImages" :disabled="isConverting"
-                    class="flex items-center space-x-2 bg-green-500 text-white px-4 py-2 rounded-lg hover:bg-green-600 transition-colors shadow-sm disabled:bg-gray-300 disabled:cursor-not-allowed">
+                  <button type="button" @click="convertAllImages" :disabled="isConverting || isPackaging"
+                    class="flex items-center space-x-2 bg-brand text-white px-4 py-2 rounded-lg hover:bg-brand-hover transition-colors shadow-sm disabled:opacity-60 disabled:cursor-not-allowed">
                     <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                       <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7" />
                     </svg>
@@ -187,7 +183,7 @@
             </div>
 
             <!-- 操作提示 -->
-            <div class="mt-4 flex justify-between items-center px-2">
+            <div class="mt-4 flex flex-wrap justify-between items-center gap-2 px-2">
               <button @click="clearImages"
                 class="text-sm text-gray-500 hover:text-gray-700 flex items-center space-x-1">
                 <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -272,7 +268,7 @@
 import { ref, reactive, computed, onUnmounted } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import JSZip from 'jszip'
+import { buildMediaArchive, downloadMediaBlob } from '@/utils/mediaArchive'
 import ToolsRecommend from '@/components/Common/ToolsRecommend.vue'
 import FileUploadZone from '@/components/Common/FileUploadZone.vue'
 import { encodeImageCanvas, createConvertedImageNames, type ImageOutputFormat } from '@/utils/imageFormatConversion'
@@ -287,6 +283,7 @@ const selectedFormat = ref('WEBP')
 const quality = ref(80)
 const transparent = ref(true)
 const isConverting = ref(false)
+const isPackaging = ref(false)
 
 interface ConvertedImage {
   blob: Blob
@@ -330,7 +327,7 @@ const addFiles = (files: File[]) => {
 
 /** 快照整批文件、格式和质量，逐张转换；失败不冒充成功，取消后的批次不再写回。 */
 const convertAllImages = async () => {
-  if (!images.value.length || isConverting.value || isDisposed) return
+  if (!images.value.length || isConverting.value || isPackaging.value || isDisposed) return
   const version = ++batchVersion
   const batch = [...images.value]
   const settings: ConversionSettings = {
@@ -431,6 +428,7 @@ const downloadImage = (image: ImageItem) => {
 
 /** 快照已转换的 Blob 和文件元数据打包，同名结果唯一命名，不再从对象地址重新读取内容。 */
 const downloadAllImages = async () => {
+  if (isPackaging.value || isConverting.value || isDisposed) return
   const convertedImages = images.value.filter(image => !!image.result)
   if (!convertedImages.length) return
   if (convertedImages.length === 1) {
@@ -438,25 +436,18 @@ const downloadAllImages = async () => {
     return
   }
   const results = convertedImages.map(image => image.result!)
+  const version = batchVersion
+  const filenames = createConvertedImageNames(results.map(result => ({ name: result.filename, format: result.format })))
+  isPackaging.value = true
   try {
-    ElMessage.info('正在打包文件，请稍候...')
-    const zip = new JSZip()
-    const folder = zip.folder('converted_images')
-    const filenames = createConvertedImageNames(results.map(result => ({ name: result.filename, format: result.format })))
-    results.forEach((result, index) => folder?.file(filenames[index], result.blob, { binary: true }))
-    const content = await zip.generateAsync({ type: 'blob', compression: 'DEFLATE', compressionOptions: { level: 6 } })
-    if (isDisposed) return
-    const link = document.createElement('a')
-    const url = URL.createObjectURL(content)
-    link.href = url
-    link.download = `converted_images_${Date.now()}.zip`
-    document.body.appendChild(link)
-    link.click()
-    document.body.removeChild(link)
-    setTimeout(() => URL.revokeObjectURL(url), 1000)
+    const content = await buildMediaArchive(results.map((result, index) => ({ name: filenames[index], blob: result.blob })), 'converted_images')
+    if (isDisposed || batchVersion !== version) return
+    downloadMediaBlob(content, `converted_images_${Date.now()}.zip`)
     ElMessage.success('图片打包下载成功')
   } catch (error) {
-    if (!isDisposed) ElMessage.error('打包下载失败，请重试')
+    if (!isDisposed && batchVersion === version) ElMessage.error('打包下载失败，请重试')
+  } finally {
+    isPackaging.value = false
   }
 }
 
