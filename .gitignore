@@ -54,3 +54,9 @@ backend/matting-service/__pycache__/
 
 # Playwright 截图与其他本地输出产物
 /output/
+
+# 主站的类型检查不生成 Vue 声明文件，运行时资源由 Vite 从锁定依赖输出。
+/src/**/*.vue.d.ts
+/public/pdf.min.js
+/public/pdf.worker.min.js
+/public/js/gif.worker.js

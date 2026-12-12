@@ -50,6 +50,7 @@ import vue from '@vitejs/plugin-vue'
 import path from 'path'
 import { nodePolyfills } from 'vite-plugin-node-polyfills'
 import standaloneToolsConfig from './src/config/standalone-tools.json'
+import { runtimeAssetsPlugin } from './scripts/build/runtime-assets.mjs'
 import { toolPrerenderPlugin } from './scripts/build/prerender-tools.mjs'
 
 // 环境变量配置
@@ -89,6 +90,7 @@ const fixTuiImageEditorCssTypo = () => ({
 export default defineConfig({
   plugins: [
     fixTuiImageEditorCssTypo(),
+    runtimeAssetsPlugin(),
     toolPrerenderPlugin(),
     vue(),
     // 添加Node.js polyfills
@@ -114,6 +116,9 @@ export default defineConfig({
   },
   optimizeDeps: {
     include: [
+      // 预编译首次处理文件时动态加载的依赖，避免开发服务更新依赖图导致页面刷新、文件丢失。
+      'upng-js',
+      '@neslinesli93/qpdf-wasm',
       'element-plus/es',
       'element-plus/es/components/steps/style/css',
       'element-plus/es/components/button/style/css',
@@ -137,27 +142,6 @@ export default defineConfig({
 
   // 构建配置
   build: {
-    modulePreload: {
-      /**
-       * 入口预加载瘦身
-       * 首屏仅保留核心运行依赖，重型能力包改为路由触发后再加载
-       */
-      resolveDependencies: (_url, deps, context) => {
-        if (context.hostType !== 'html') {
-          return deps
-        }
-
-        const lazyPrefixes = [
-          'assets/vendor-editor-',
-          'assets/vendor-image-',
-          'assets/vendor-pdf-',
-          'assets/vendor-charts-',
-          'assets/vendor-diff-'
-        ]
-
-        return deps.filter((dep) => !lazyPrefixes.some((prefix) => dep.includes(prefix)))
-      }
-    },
     outDir: 'dist',
     assetsDir: 'assets',
     // 使用 terser 进行更安全的代码压缩
@@ -185,100 +169,7 @@ export default defineConfig({
     commonjsOptions: {
       transformMixedEsModules: true
     },
-    rollupOptions: {
-      // 确保 Vue 相关的包能够正确被引用
-      external: [],
-      output: {
-        /**
-         * 自定义分包策略
-         * 将高体积依赖按能力域拆分，降低主包体积并提升首屏加载稳定性
-         */
-        manualChunks(id) {
-          const normalizedId = id.replace(/\\/g, '/')
-          if (!normalizedId.includes('/node_modules/')) return
-
-          /**
-           * Vue 核心运行时分包
-           * 仅匹配 vue / @vue / vue-router 核心路径，避免“名称中包含 vue”被误分包
-           */
-          if (
-            normalizedId.includes('/node_modules/vue/') ||
-            normalizedId.includes('/node_modules/@vue/') ||
-            normalizedId.includes('/node_modules/vue-router/')
-          ) {
-            return 'vendor-vue'
-          }
-
-          /**
-           * Element Plus 组件库分包
-           * 与 Vue 核心保持单向依赖，避免形成 chunk 循环引用导致 TDZ 报错
-           */
-          if (
-            normalizedId.includes('/node_modules/element-plus/') ||
-            normalizedId.includes('/node_modules/@element-plus/')
-          ) {
-            return 'vendor-element-plus'
-          }
-
-          if (
-            normalizedId.includes('/node_modules/pdfjs-dist/') ||
-            normalizedId.includes('/node_modules/pdf-lib/') ||
-            normalizedId.includes('/node_modules/jspdf/')
-          ) {
-            return 'vendor-pdf'
-          }
-
-          if (
-            normalizedId.includes('/node_modules/xlsx/') ||
-            normalizedId.includes('/node_modules/jszip/')
-          ) {
-            return 'vendor-sheet'
-          }
-
-          if (normalizedId.includes('/node_modules/@wangeditor/')) {
-            return 'vendor-editor-wangeditor'
-          }
-
-          if (
-            normalizedId.includes('/node_modules/vue-codemirror/') ||
-            normalizedId.includes('/node_modules/@codemirror/')
-          ) {
-            return 'vendor-editor-codemirror'
-          }
-
-          if (normalizedId.includes('/node_modules/highlight.js/')) {
-            return 'vendor-editor-highlight'
-          }
-
-          if (
-            normalizedId.includes('/node_modules/@kangc/v-md-editor/') ||
-            normalizedId.includes('/node_modules/prismjs/')
-          ) {
-            return 'vendor-editor-markdown'
-          }
-
-          if (
-            normalizedId.includes('/node_modules/v-code-diff/') ||
-            normalizedId.includes('/node_modules/diff/')
-          ) {
-            return 'vendor-diff'
-          }
-
-          if (
-            normalizedId.includes('/node_modules/fabric/') ||
-            normalizedId.includes('/node_modules/cropperjs/') ||
-            normalizedId.includes('/node_modules/tui-image-editor/') ||
-            normalizedId.includes('/node_modules/gifuct-js/')
-          ) {
-            return 'vendor-image'
-          }
-
-          if (normalizedId.includes('/node_modules/echarts/')) {
-            return 'vendor-charts'
-          }
-        }
-      }
-    },
+    // 按实际路由依赖自动分包，避免共享辅助函数反向带入懒加载工具或造成 Vue 与组件库的循环引用。
     // 修改 sourcemap 配置
     sourcemap: process.env.NODE_ENV === 'development',
     // 调整警告阈值

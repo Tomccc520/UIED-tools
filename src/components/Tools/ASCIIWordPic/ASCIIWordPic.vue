@@ -1,8 +1,9 @@
 <!--
  * @file ASCIIWordPic.vue
  * @description ASCII字符画生成工具，支持多种字体风格
- * @author UIED技术团队
+ * @copyright Tomda (https://www.tomda.top)
  * @copyright UIED技术团队 (https://fsuied.com)
+ * @author UIED技术团队
  * @createDate 2024-03-22
  *
  * 功能特性：
@@ -14,13 +15,13 @@
 -->
 
 <script setup lang="ts">
-import { ref, onMounted } from '@vue/runtime-core'
+import { ref, onMounted, onBeforeUnmount } from 'vue'
 import DetailHeader from '@/components/Layout/DetailHeader/DetailHeader.vue'
 import ToolDetail from '@/components/Layout/ToolDetail/ToolDetail.vue'
 import ToolsRecommend from '@/components/Common/ToolsRecommend.vue'
 import { useRoute } from 'vue-router'
 import { copy } from '@/utils/string'
-import figlet from 'figlet'
+import { fontOptions, renderAscii, type FontName } from './fonts'
 
 const route = useRoute()
 
@@ -30,60 +31,44 @@ const info = {
   subtitle: "将文本转换为艺术字符画，让文字更有创意"
 }
 
-// 配置 figlet 字体路径
-figlet.defaults({ fontPath: '//unpkg.com/figlet@1.6.0/fonts/' })
-
 const content = ref('UIED-Tools')
 const result = ref('')
-const fontStyle = ref('Big')
+const fontStyle = ref<FontName>('Big')
+const loading = ref(false)
+const errorMessage = ref('')
+let sequence = 0
 
-// 字体风格选项
-const fontOptions = [
-  { value: 'Alpha', label: 'Alpha' },
-  { value: 'Avatar', label: 'Avatar' },
-  { value: 'Banner', label: 'Banner' },
-  { value: 'Banner3-D', label: 'Banner3-D' },
-  { value: 'Basic', label: 'Basic' },
-  { value: 'Bear', label: 'Bear' },
-  { value: 'Big Money-ne', label: 'Big Money-ne' },
-  { value: 'Big', label: 'Big' },
-  { value: 'Block', label: 'Block' },
-  { value: 'Epic', label: 'Epic' },
-  { value: 'Ghost', label: 'Ghost' },
-  { value: 'Knob', label: 'Knob' },
-  { value: 'Linux', label: 'Linux' },
-  { value: 'Mini', label: 'Mini' },
-  { value: 'Mirror', label: 'Mirror' },
-  { value: 'Peaks', label: 'Peaks' },
-  { value: 'Slant', label: 'Slant' },
-  { value: 'Small', label: 'Small' },
-  { value: 'Stellar', label: 'Stellar' },
-  { value: 'Thin', label: 'Thin' },
-  { value: 'Wow', label: 'Wow' }
-]
-
-// 生成字符画
-const generateAscii = () => {
-  figlet(content.value, {
-    font: fontStyle.value,
-    width: 120,
-    horizontalLayout: "default",
-    verticalLayout: "default",
-    whitespaceBreak: true,
-  }, (err, data) => {
-    if (err) {
-      console.error('生成失败:', err)
-      return
-    }
-    result.value = data || ''
-  })
-}
-
-// 清空内容
-const clear = () => {
-  content.value = ''
+/** 新的输入、清空和离开页面都会废弃尚未返回的结果，避免慢字体覆盖新内容。 */
+const invalidate = () => {
+  sequence++
+  loading.value = false
   result.value = ''
+  errorMessage.value = ''
 }
+
+/** 加载选定的本地字体并生成当前输入，只接收最近一次请求的响应。 */
+const generateAscii = async () => {
+  invalidate()
+  if (!content.value) return
+  const current = sequence
+  loading.value = true
+  try {
+    const art = await renderAscii(content.value, fontStyle.value)
+    if (sequence === current) result.value = art
+  } catch {
+    if (sequence === current) errorMessage.value = '字体加载或生成失败，请点击“生成”重试。'
+  } finally {
+    if (sequence === current) loading.value = false
+  }
+}
+
+/** 清空输入和生成记录。 */
+const clear = () => {
+  invalidate()
+  content.value = ''
+}
+
+onBeforeUnmount(invalidate)
 
 // 功能特点
 const features = [
@@ -159,7 +144,7 @@ onMounted(() => {
           </div>
 
           <div class="border rounded-lg overflow-hidden shadow-sm">
-            <el-input v-model="content" type="textarea" :rows="4" placeholder="请输入需要转换的文本（建议使用英文字母和数字）"
+            <el-input v-model="content" @input="invalidate" type="textarea" :rows="4" placeholder="请输入需要转换的文本（建议使用英文字母和数字）"
               class="w-full" />
           </div>
 
@@ -168,11 +153,11 @@ onMounted(() => {
             <div class="flex items-center space-x-2">
               <span class="text-sm text-gray-600">字体风格</span>
               <el-select v-model="fontStyle" size="default" @change="generateAscii" class="w-48">
-                <el-option v-for="item in fontOptions" :key="item.value" :label="item.label" :value="item.value" />
+                <el-option v-for="item in fontOptions" :key="item" :label="item" :value="item" />
               </el-select>
             </div>
             <div class="flex space-x-3">
-              <el-button type="primary" @click="generateAscii" class="px-6 h-10">生成</el-button>
+              <el-button type="primary" @click="generateAscii" :loading="loading" :disabled="!content" class="px-6 h-10">生成</el-button>
               <el-button type="primary" @click="copy(result)" :disabled="!result" class="px-6 h-10">复制结果</el-button>
               <el-button type="danger" @click="clear" :disabled="!content" class="px-6 h-10">清空</el-button>
             </div>
@@ -185,7 +170,8 @@ onMounted(() => {
               <span class="text-sm text-gray-500">ASCII字符画效果</span>
             </div>
             <div class="border rounded-lg p-6 bg-white shadow-sm font-mono overflow-x-auto">
-              <pre class="whitespace-pre"><code>{{ result }}</code></pre>
+              <p v-if="errorMessage" role="alert" class="text-sm text-red-600">{{ errorMessage }}</p>
+              <pre v-else class="whitespace-pre"><code>{{ result }}</code></pre>
             </div>
           </div>
         </div>
