@@ -309,7 +309,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import { Search, Delete, Link as LinkIcon, Close, Loading, User, ChatDotRound, Check } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import { searchWithAI, type AISearchResponse } from '@/services/ai'
@@ -320,7 +320,8 @@ import type { Tool, ToolCategory } from '@/types/tools'
 import { getToolsCate } from '@/components/Tools/tools'
 import logoImg from '@/assets/uiedlogo.png'
 import { ensureMarkedRuntime } from '@/utils/toolRuntimeLoaders'
-import { searchToolsByQuery } from '@/utils/toolSearch'
+import { buildToolRuntimeEntryMap, findToolRuntimeEntry } from '@/services/toolRuntimeLinks'
+import { createToolSearch } from '@/utils/toolSearch'
 import { debugLog, debugError, isDev } from '@/utils/debug'
 
 // 测试logo是否正确加载 - 仅在开发环境
@@ -338,7 +339,9 @@ let weeklyHotLastLoadedAt = 0
 let weeklyHotRequestSerial = 0
 const WEEKLY_HOT_CACHE_TTL_MS = 5 * 60 * 1000
 const toolRuntimeEntryMap = ref<Map<string, Tool>>(new Map())
-const searchableTools = ref<Tool[]>([])
+// 搜索数据按完整快照替换，避免每次按键遍历响应式代理和重复规范化所有字段。
+const searchableTools = shallowRef<Tool[]>([])
+const searchIndex = computed(() => createToolSearch(searchableTools.value))
 const searchInputRef = ref<{ focus?: () => void } | null>(null)
 const activeLocalResultIndex = ref(-1)
 const { isToolDisabled, openToolEntry } = useToolRuntimeGate()
@@ -422,7 +425,7 @@ const currentQuestion = ref('')
 
 const normalizedSearchQuery = computed(() => searchParam.title.trim())
 const localSearchResults = computed(() =>
-  searchToolsByQuery(searchableTools.value, normalizedSearchQuery.value, 8)
+  normalizedSearchQuery.value ? searchIndex.value(normalizedSearchQuery.value, 8) : []
 )
 
 const currentAnswerHtml = ref('')
@@ -687,98 +690,12 @@ const seedLocalSearchIndex = () => {
 }
 
 /**
- * 函数说明：将任意工具地址归一化为可用于匹配的键（去除 hash，保留 path/query）。
- * @param url 工具地址
- * @returns 归一化后的地址键
- */
-const normalizeToolUrlKey = (url: string): string => {
-  const raw = String(url || '').trim()
-  if (!raw) return ''
-  try {
-    const parsed = new URL(raw, window.location.origin)
-    const pathname = parsed.pathname.replace(/\/+$/, '') || '/'
-    const search = parsed.search || ''
-    const normalizedPath = `${pathname}${search}`
-    if (parsed.origin === window.location.origin) {
-      return normalizedPath
-    }
-    return `${parsed.origin}${normalizedPath}`
-  } catch (_error) {
-    return raw.replace(/#.*$/, '').replace(/\/+$/, '')
-  }
-}
-
-/**
- * 函数说明：构建工具地址的多键匹配集合，兼容 path 与完整 URL 两种来源。
- * @param url 工具地址
- * @returns 地址键集合
- */
-const buildToolUrlCandidateKeys = (url: string): string[] => {
-  const keySet = new Set<string>()
-  const raw = String(url || '').trim()
-  if (!raw) return []
-  const normalized = normalizeToolUrlKey(raw)
-  if (normalized) keySet.add(normalized)
-  try {
-    const parsed = new URL(raw, window.location.origin)
-    const pathname = (parsed.pathname || '').replace(/\/+$/, '') || '/'
-    const pathWithSearch = `${pathname}${parsed.search || ''}`
-    if (pathWithSearch) {
-      keySet.add(pathWithSearch)
-      keySet.add(pathname)
-    }
-  } catch (_error) {
-    if (raw.startsWith('/')) {
-      const pathOnly = raw.replace(/#.*$/, '').replace(/\/+$/, '') || '/'
-      keySet.add(pathOnly)
-    }
-  }
-  return Array.from(keySet).filter(Boolean)
-}
-
-/**
- * 函数说明：将后台工具分类树拍平为“地址 -> 运行态”映射，供搜索面板停用拦截复用。
- * @param categories 后台工具分类树
- * @returns 工具运行态映射
- */
-const buildToolRuntimeEntryMap = (categories: ToolCategory[]): Map<string, Tool> => {
-  const runtimeMap = new Map<string, Tool>()
-  categories.forEach((category) => {
-    category.list.forEach((subCategory) => {
-      subCategory.list.forEach((tool) => {
-        const candidateKeys = buildToolUrlCandidateKeys(tool.url)
-        candidateKeys.forEach((key) => {
-          if (!runtimeMap.has(key)) {
-            runtimeMap.set(key, tool)
-          }
-        })
-      })
-    })
-  })
-  return runtimeMap
-}
-
-/**
- * 函数说明：根据工具地址查询后台运行态配置。
- * @param url 工具地址
- * @returns 匹配到的工具配置
- */
-const findToolRuntimeEntry = (url: string): Tool | null => {
-  const candidateKeys = buildToolUrlCandidateKeys(url)
-  for (const key of candidateKeys) {
-    const tool = toolRuntimeEntryMap.value.get(key)
-    if (tool) return tool
-  }
-  return null
-}
-
-/**
  * 函数说明：判断搜索入口对应工具是否在后台被停用（status=0）。
  * @param url 工具地址
  * @returns 是否停用
  */
 const isToolEntryDisabled = (url: string): boolean => {
-  return isToolDisabled(findToolRuntimeEntry(url))
+  return isToolDisabled(findToolRuntimeEntry(toolRuntimeEntryMap.value, url))
 }
 
 /**
@@ -788,7 +705,7 @@ const isToolEntryDisabled = (url: string): boolean => {
  * @returns 工具运行态入口
  */
 const resolveSearchRuntimeEntry = (url: string, fallbackTitle = '该工具'): ToolRuntimeEntry => {
-  const matchedTool = findToolRuntimeEntry(url)
+  const matchedTool = findToolRuntimeEntry(toolRuntimeEntryMap.value, url)
   return {
     title: String(matchedTool?.title || fallbackTitle).trim() || '该工具',
     url,
@@ -997,8 +914,7 @@ const handleClear = () => {
 // 组件挂载时加载搜索历史
 onMounted(() => {
   loadSearchHistory()
-  seedLocalSearchIndex()
-  loadSearchQuickTools()
+  void loadSearchQuickTools()
 
   // 调试logo图片 - 仅在开发环境
   if (isDev) {

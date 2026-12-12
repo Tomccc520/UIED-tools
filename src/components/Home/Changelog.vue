@@ -8,8 +8,9 @@
 -->
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref } from 'vue'
+import { buildTimelineAnchors } from './changelogAnchors'
 import { Search } from '@element-plus/icons-vue'
-import { getDefaultSitePublicConfig, getSitePublicConfig, normalizeChangelogTimeline, type SiteChangelogTimelineItem, type SiteLinkItem } from '@/services/siteConfig'
+import { getDefaultSitePublicConfig, getSitePublicConfig, type SiteChangelogTimelineItem, type SiteLinkItem } from '@/services/siteConfig'
 
 type ChangelogScope = 'recent' | 'all'
 
@@ -22,7 +23,7 @@ const changelogSplitDesc = ref(defaultSiteConfig.changelogSplitDesc)
 const changelogSplitLink = ref(defaultSiteConfig.changelogSplitLink)
 const changelogSplitLinkText = ref(defaultSiteConfig.changelogSplitLinkText)
 const changelogStatsText = ref(defaultSiteConfig.changelogStatsText)
-const timelineEntries = ref<SiteChangelogTimelineItem[]>(normalizeChangelogTimeline(defaultSiteConfig.changelogTimeline))
+const timelineEntries = ref<SiteChangelogTimelineItem[]>(defaultSiteConfig.changelogTimeline)
 const activeScope = ref<ChangelogScope>('recent')
 const searchKeyword = ref('')
 const isLoading = ref(false)
@@ -32,18 +33,7 @@ const isLoading = ref(false)
  */
 const isExternalLink = (link: string): boolean => /^https?:\/\//i.test(String(link || '').trim())
 
-/**
- * 函数说明：将版本信息转换为稳定 DOM ID，便于锚点定位和自动化检查。
- */
-const buildTimelineItemId = (item: SiteChangelogTimelineItem, index: number): string => {
-  const candidate = String(item.id || item.version || `timeline-${index + 1}`).trim()
-  return (
-    candidate
-      .replace(/[^\w-]+/g, '-')
-      .replace(/^-+|-+$/g, '')
-      .toLowerCase() || `timeline-${index + 1}`
-  )
-}
+const timelineAnchors = computed(() => buildTimelineAnchors(timelineEntries.value))
 
 /**
  * 函数说明：为数字版本补充 v 前缀，测试版与“即将更新”等文本版本保持原样。
@@ -124,15 +114,8 @@ const jumpToTimelineItem = async (id: string): Promise<void> => {
   document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
 }
 
-/**
- * 函数说明：根据版本对象返回稳定锚点，避免筛选后使用当前列表索引造成定位错位。
- * @param entry 版本记录
- * @returns 版本记录对应的 DOM ID
- */
-const getTimelineEntryAnchor = (entry: SiteChangelogTimelineItem): string => {
-  const index = timelineEntries.value.indexOf(entry)
-  return buildTimelineItemId(entry, index >= 0 ? index : 0)
-}
+/** 查找当前版本的固定锚点，目录与正文始终从同一份完整时间线读取。 */
+const getTimelineEntryAnchor = (entry: SiteChangelogTimelineItem) => timelineAnchors.value.get(entry)!
 
 /**
  * 函数说明：读取站点公共配置，统一更新开源说明、统计文案和去重后的版本时间线。
@@ -148,7 +131,7 @@ const loadSiteConfig = async (): Promise<void> => {
     changelogSplitLink.value = siteConfig.changelogSplitLink || defaultSiteConfig.changelogSplitLink
     changelogSplitLinkText.value = siteConfig.changelogSplitLinkText || defaultSiteConfig.changelogSplitLinkText
     changelogStatsText.value = siteConfig.changelogStatsText || defaultSiteConfig.changelogStatsText
-    timelineEntries.value = normalizeChangelogTimeline(siteConfig.changelogTimeline)
+    timelineEntries.value = siteConfig.changelogTimeline
   } finally {
     isLoading.value = false
   }
@@ -218,7 +201,7 @@ onMounted(() => {
           <div class="changelog-toc__list">
             <a
               v-for="entry in timelineEntries"
-              :key="`toc-${entry.id}-${entry.version}`"
+              :key="getTimelineEntryAnchor(entry)"
               :href="`#${getTimelineEntryAnchor(entry)}`"
               @click.prevent="jumpToTimelineItem(getTimelineEntryAnchor(entry))"
             >
@@ -230,7 +213,7 @@ onMounted(() => {
       </aside>
 
       <section v-loading="isLoading" class="changelog-list" aria-live="polite">
-        <article v-for="entry in visibleTimelineEntries" :id="getTimelineEntryAnchor(entry)" :key="`${entry.version}-${entry.id}`" class="release-card">
+        <article v-for="entry in visibleTimelineEntries" :id="getTimelineEntryAnchor(entry)" :key="getTimelineEntryAnchor(entry)" class="release-card">
           <header class="release-card__header">
             <div class="release-version">
               <span class="release-version__number">{{ formatVersionLabel(entry.version) }}</span>

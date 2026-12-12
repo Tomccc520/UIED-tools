@@ -19,6 +19,9 @@ import {
 } from '@/composables/useToolConsume'
 import type { Tool } from '@/types/tools'
 import { isStandaloneToolPath } from '@/config/standaloneTools'
+import { deriveToolKey as deriveRuntimeToolKeyByUrl } from '../utils/toolEntry.mjs'
+
+export { deriveRuntimeToolKeyByUrl }
 
 export interface ToolRuntimeEntry {
   title?: string
@@ -94,34 +97,6 @@ export const isExternalToolLink = (url: unknown): boolean => {
  */
 export const isStandaloneToolRuntimeLink = (url: unknown): boolean => {
   return isStandaloneToolPath(normalizeToolRuntimeUrl(url))
-}
-
-/**
- * 函数说明：根据工具地址推导 toolKey，作为入口没有显式 toolKey 时的兜底。
- */
-export const deriveRuntimeToolKeyByUrl = (url: unknown): string => {
-  const normalizedUrl = normalizeToolRuntimeUrl(url).split('#')[0]
-  const [rawPath, rawQuery = ''] = normalizedUrl.split('?')
-  const routeKey = rawPath
-    .replace(/^\/tools\//, '')
-    .replace(/^\/+|\/+$/g, '')
-    .replace(/[\/_]+/g, '-')
-    .replace(/[^a-z0-9]+/gi, '-')
-    .replace(/^-+|-+$/g, '')
-    .trim()
-    .toLowerCase()
-  const queryKey = Array.from(new URLSearchParams(rawQuery).entries())
-    .map(([key, value]) => {
-      const normalizedKey = `${key}-${value}`
-        .replace(/[^a-z0-9]+/gi, '-')
-        .replace(/^-+|-+$/g, '')
-        .trim()
-        .toLowerCase()
-      return normalizedKey
-    })
-    .filter(Boolean)
-    .join('-')
-  return normalizeRuntimeToolKey([routeKey, queryKey].filter(Boolean).join('-'))
 }
 
 /**

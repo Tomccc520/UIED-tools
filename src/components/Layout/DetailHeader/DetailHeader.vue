@@ -13,7 +13,6 @@ import { useRoute } from 'vue-router'
 import { useToolsStore } from '@/store/modules/tools'
 // import { ElMessageBox } from 'element-plus'
 import { ensureFreeToolTitle } from '@/utils/string'
-import { findToolByUrl } from '@/services/toolCatalog'
 const props = defineProps({
   title: String,
   subtitle: String,
@@ -34,7 +33,7 @@ const loadToolCatalog = async () => {
 /**
  * 函数说明：按当前路由实时查找标题和简介，不读取可能被旧页面异步请求覆盖的共享详情。
  */
-const currentToolInfo = computed(() => findToolByUrl(toolsStore.cates, route.fullPath || route.path))
+const currentToolInfo = computed(() => toolsStore.lookupTool(route.fullPath || route.path))
 
 /**
  * 函数说明：工具页头部标题统一补齐“免费”前缀，优先读取后台工具标题。

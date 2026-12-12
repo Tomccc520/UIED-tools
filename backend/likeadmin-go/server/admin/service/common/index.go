@@ -619,7 +619,7 @@ func (iSrv indexService) Config() (res map[string]interface{}, e error) {
 		toolsChangelogSplitLinkText = "查看完整源码与部署说明"
 	}
 	toolsChangelogStatsText := servicedefaults.NormalizeChangelogStats(website["toolsChangelogStatsText"])
-	toolsChangelogTimeline := servicedefaults.NormalizeToolsChangelogTimelineItems(website["toolsChangelogTimeline"])
+	toolsChangelogTimeline := servicedefaults.PublicToolsChangelogTimelineJSON(website["toolsChangelogTimeline"])
 	toolsAiChatHeaderLinks := parseWebsiteJsonArray(website, "toolsAiChatHeaderLinks")
 	if len(toolsAiChatHeaderLinks) == 0 {
 		toolsAiChatHeaderLinks = getDefaultToolsAiChatHeaderLinks()

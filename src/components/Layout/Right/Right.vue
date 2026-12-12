@@ -34,7 +34,6 @@ import { getSitePublicConfig, type SitePublicConfig } from '@/services/siteConfi
 import { useToolRuntimeGate } from '@/composables/useToolRuntimeGate'
 import type { Tool } from '@/types/tools'
 import {
-  findToolByUrl,
   getRandomToolsFromCategories,
   getRelatedToolsFromCategories
 } from '@/services/toolCatalog'
@@ -129,7 +128,7 @@ const getRecentTools = () => {
 const addToRecentTools = (currentPath: string) => {
   if (!currentPath.startsWith('/tools/')) return
 
-  const currentTool = findToolByUrl(toolsStore.cates, currentPath)
+  const currentTool = toolsStore.lookupTool(currentPath)
   if (!currentTool) return
   const normalizedCurrentTool = normalizeRecentTool(currentTool)
 

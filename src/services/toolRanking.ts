@@ -7,7 +7,8 @@
  * @createDate 2026-04-13
  */
 
-import { findToolByUrl } from '@/services/toolCatalog'
+import { createToolLookup, findToolByUrl } from '@/services/toolCatalog'
+import { readApiCode } from './apiCode'
 import { getSitePublicConfig } from '@/services/siteConfig'
 import type { Tool, ToolCategory } from '@/types/tools'
 
@@ -53,7 +54,7 @@ export interface ToolRankingListResult {
 }
 
 interface ToolRankingApiResponse<T> {
-  code?: number
+  code?: unknown
   msg?: string
   data?: T
 }
@@ -153,7 +154,7 @@ const deriveToolRankingKeyByPath = (routePath: string): string => {
  */
 const parseToolRankingApiResponse = <T>(payload: unknown): T => {
   const responsePayload = (payload || {}) as ToolRankingApiResponse<T>
-  const code = Number(responsePayload.code || 0)
+  const code = readApiCode(responsePayload.code)
   if (code !== 200) {
     throw buildToolRankingApiError(String(responsePayload.msg || '请求失败，请稍后重试'), code)
   }
@@ -255,10 +256,11 @@ const reconcileToolRankingListItems = (
     return rankingItems
   }
 
+  const find = createToolLookup(toolCategories)
   const seenToolKeys = new Set<string>()
 
   return rankingItems.reduce<ToolRankingListItem[]>((result, rankingItem) => {
-    const matchedTool = findToolByUrl(toolCategories, rankingItem.toolUrl)
+    const matchedTool = find(rankingItem.toolUrl)
     if (!matchedTool) {
       return result
     }

@@ -36,7 +36,7 @@ func TestReconcileToolRankingListRows(t *testing.T) {
 		{ToolKey: "ai-toolbox", ToolURL: "/tools/ai/toolbox", ViewCount: 13},
 	}
 
-	actual := reconcileToolRankingListRows(rows, catalogItems)
+	actual := reconcileToolRankingListRows(rows, indexToolRankingCatalog(catalogItems))
 	if len(actual) != 1 {
 		t.Fatalf("unexpected reconciled row count: %d", len(actual))
 	}

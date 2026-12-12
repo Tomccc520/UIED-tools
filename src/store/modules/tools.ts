@@ -2,8 +2,8 @@ import { defineStore } from 'pinia'
 import { getToolsCate } from '../../components/Tools/tools'
 import { getWebInfo } from '../../api/webinfo'
 import { getSitePublicConfig, type SiteHotToolItem } from '@/services/siteConfig'
-import type { Tool, ToolCategory, ToolSubCategory } from '@/types/tools'
-import { findToolByUrl, flattenToolsFromCategories } from '@/services/toolCatalog'
+import type { Tool, ToolCategory } from '@/types/tools'
+import { buildHotTools, createToolLookup, flattenToolsFromCategories, getNewToolsFromCategories, getUtilityToolsFromCategories } from '@/services/toolCatalog'
 import { filterToolCategoriesForRelease } from '@/config/standaloneTools'
 
 interface ToolInfoQuery {
@@ -44,33 +44,8 @@ const getFallbackHotTools = (): SiteHotToolItem[] => {
  */
 const isExternalLink = (url: string): boolean => /^https?:\/\//i.test(url)
 
-/**
- * 函数说明：将后台热门工具配置转换为前端推荐工具结构
- */
-const buildHotTools = (items: SiteHotToolItem[], categories: ToolCategory[] = []): Tool[] => {
-  return items.map((item, index) => {
-    const matchedTool = findToolByUrl(categories, item.link)
-    return {
-      id: matchedTool?.id || 1000 + index,
-      title: matchedTool?.title || item.title,
-      desc: item.desc || matchedTool?.desc || item.title,
-      url: item.link,
-      logo: matchedTool?.logo || { type: 'svg', name: 'palette' },
-      cate: matchedTool?.cate || '热门工具',
-      isExternal: matchedTool?.isExternal ?? isExternalLink(item.link),
-      toolKey: matchedTool?.toolKey,
-      consumePoints: matchedTool?.consumePoints,
-      memberFree: matchedTool?.memberFree,
-      status: matchedTool?.status,
-      remark: matchedTool?.remark,
-      needLogin: matchedTool?.needLogin,
-      allowAnonymousPreview: matchedTool?.allowAnonymousPreview,
-      commercialTier: matchedTool?.commercialTier,
-      memberCore: matchedTool?.memberCore,
-      policyVersion: matchedTool?.policyVersion
-    }
-  })
-}
+// 以各 Pinia 实例的当前分类数组为弱键，缓存命中时不重复克隆或触发整页刷新。
+const catalogSources = new WeakMap<ToolCategory[], ToolCategory[]>()
 
 /**
  * 函数说明：深拷贝工具分类数据，避免组件层对 store 原始数据产生引用污染
@@ -94,18 +69,26 @@ export const useToolsStore = defineStore('tools', {
     ipData: null,
     webInfo: null
   }),
+  getters: {
+    /** 目录或其入口变化时自动重建索引，路由切换只查当前工具。 */
+    lookupTool: state => createToolLookup(state.cates),
+    /** 同一版目录只计算一次新品列表。 */
+    newTools: state => getNewToolsFromCategories(state.cates),
+    /** 同一版目录只计算一次常驻推荐。 */
+    utilityTools: state => getUtilityToolsFromCategories(state.cates)
+  },
   actions: {
     async getRecommends(forceRefresh = false) {
       // 仅在首屏没有数据时回填默认值，后台发布后的刷新过程不闪回旧广告
       if (!this.recommends.length) {
-        this.recommends = buildHotTools(getFallbackHotTools())
+        this.recommends = buildHotTools(getFallbackHotTools(), [], 1000, isExternalLink)
       }
 
       try {
         // 首次加载复用站点配置缓存，后台发布通知触发刷新时才绕过缓存。
         const siteConfig = await getSitePublicConfig({ forceRefresh })
         if (siteConfig.hotTools.length > 0) {
-          this.recommends = buildHotTools(siteConfig.hotTools, siteConfig.toolCategories)
+          this.recommends = buildHotTools(siteConfig.hotTools, siteConfig.toolCategories, 1000, isExternalLink)
         }
       } catch (error) {
         console.error('获取热门工具配置失败，使用默认配置:', error)
@@ -135,10 +118,9 @@ export const useToolsStore = defineStore('tools', {
         const toolId = params.id
         const titleValue = params.title?.trim()
 
-        const allTools = flattenToolsFromCategories(this.cates)
         const matchedTool = routeValue
-          ? findToolByUrl(this.cates, routeValue)
-          : allTools.find(tool => {
+          ? this.lookupTool(routeValue)
+          : flattenToolsFromCategories(this.cates).find(tool => {
             if (typeof toolId === 'number') {
               return tool.id === toolId
             }
@@ -156,54 +138,31 @@ export const useToolsStore = defineStore('tools', {
         return null
       }
     },
+    /** 初次读取先展示本地目录；配置过期或主动刷新时再替换，保留读取期间已有的目录。 */
     async getToolCate(forceRefresh = false) {
+      if (!this.cates.length) this.cates = cloneToolCategories(getToolsCate())
       try {
-        // 先回填前端内置工具库，保证接口不可用时功能不受影响
-        this.cates = cloneToolCategories(getToolsCate())
-
-        // 再尝试读取后台配置化工具分类，优先使用运营配置
-        // 工具分类与推荐区共享站点配置缓存，发布通知时再由页面主动强制刷新。
-        const siteConfig = await getSitePublicConfig({ forceRefresh })
-        if (siteConfig.toolCategories.length > 0) {
-          this.cates = cloneToolCategories(filterToolCategoriesForRelease(siteConfig.toolCategories))
+        const { toolCategories } = await getSitePublicConfig({ forceRefresh })
+        if (catalogSources.get(this.cates) === toolCategories && !forceRefresh) return
+        if (toolCategories.length) {
+          this.cates = cloneToolCategories(filterToolCategoriesForRelease(toolCategories))
+        } else if (catalogSources.has(this.cates) || forceRefresh) {
+          this.cates = cloneToolCategories(getToolsCate())
         }
+        catalogSources.set(this.cates, toolCategories)
       } catch (error) {
         console.error('获取工具分类失败:', error)
         this.cates = cloneToolCategories(getToolsCate())
       }
     },
+    /** 兼容旧入口，返回独立的工具列表。 */
     toolsList(): Tool[] {
-      const allTools: Tool[] = []
-      this.cates.forEach((category: ToolCategory) => {
-        category.list.forEach((subCategory: ToolSubCategory) => {
-          if (Array.isArray(subCategory.list)) {
-            subCategory.list.forEach((tool: Tool) => {
-              allTools.push({
-                ...tool,
-                cate: subCategory.title
-              })
-            })
-          }
-        })
-      })
-      return allTools
+      return this.getAllTools()
     },
-    getAllTools() {
-      // 返回所有工具的扁平数组，包括子分类中的工具
-      const allTools: Tool[] = []
-      this.cates.forEach((category: ToolCategory) => {
-        category.list.forEach((subCategory: ToolSubCategory) => {
-          if (Array.isArray(subCategory.list)) {
-            subCategory.list.forEach((tool: Tool) => {
-              allTools.push({
-                ...tool,
-                cate: subCategory.title
-              })
-            })
-          }
-        })
-      })
-      return allTools
+    /** 为 AI 搜索保留小类标题作为分类的历史语义。 */
+    getAllTools(): Tool[] {
+      return this.cates.flatMap(category => category.list.flatMap(group =>
+        group.list.map(tool => ({ ...tool, cate: group.title }))))
     }
   }
 })

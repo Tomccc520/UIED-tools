@@ -221,10 +221,8 @@ import { getDefaultSitePublicConfig, getSitePublicConfig, type SiteHotToolItem }
 import { useToolsStore } from '@/store/modules/tools'
 import { useToolRuntimeGate } from '@/composables/useToolRuntimeGate'
 import {
-  findToolByUrl,
-  getNewToolsFromCategories,
-  getRelatedToolsFromCategories,
-  getUtilityToolsFromCategories
+  buildHotTools,
+  getRelatedToolsFromCategories
 } from '@/services/toolCatalog'
 
 // Props定义
@@ -257,41 +255,20 @@ const handleToolClick = async (tool: Tool) => {
  * 函数说明：把后台热门工具配置映射为推荐组件可渲染的工具数据结构
  */
 const mapHotToolsToRecommendTools = (items: SiteHotToolItem[], categories = toolsStore.cates): Tool[] => {
-  return items.map((item, index) => {
-    const matchedTool = findToolByUrl(categories, item.link)
-    return {
-      id: matchedTool?.id || 8000 + index,
-      title: matchedTool?.title || item.title,
-      desc: item.desc || matchedTool?.desc || item.title,
-      url: item.link,
-      logo: matchedTool?.logo || { type: 'svg', name: 'palette' },
-      cate: matchedTool?.cate || '热门工具',
-      isExternal: matchedTool?.isExternal ?? isExternalLink(item.link),
-      toolKey: matchedTool?.toolKey,
-      consumePoints: matchedTool?.consumePoints,
-      memberFree: matchedTool?.memberFree,
-      status: matchedTool?.status,
-      remark: matchedTool?.remark,
-      needLogin: matchedTool?.needLogin,
-      allowAnonymousPreview: matchedTool?.allowAnonymousPreview,
-      commercialTier: matchedTool?.commercialTier,
-      memberCore: matchedTool?.memberCore,
-      policyVersion: matchedTool?.policyVersion
-    }
-  })
+  return buildHotTools(items.slice(0, 8), categories, 8000, isExternalLink)
 }
 
 /**
  * 函数说明：获取推荐组件的默认热门工具列表，优先复用站点公共默认配置，避免再依赖旧静态工具库。
  */
 const getDefaultHotRecommendTools = (): Tool[] => {
-  return mapHotToolsToRecommendTools(getDefaultSitePublicConfig().hotTools).slice(0, 8)
+  return mapHotToolsToRecommendTools(getDefaultSitePublicConfig().hotTools)
 }
 
 const hotTools = ref<Tool[]>(getDefaultHotRecommendTools())
-const newTools = ref<Tool[]>([])
-const utilityTools = ref<Tool[]>([])
-const relatedTools = ref<Tool[]>([])
+const newTools = computed(() => toolsStore.newTools)
+const utilityTools = computed(() => toolsStore.utilityTools)
+const relatedTools = computed(() => getRelatedToolsFromCategories(toolsStore.cates, currentPath.value))
 
 /**
  * 函数说明：读取后台热门工具配置并刷新推荐区数据
@@ -300,7 +277,7 @@ const loadHotToolsFromSiteConfig = async () => {
   try {
     const siteConfig = await getSitePublicConfig()
     if (siteConfig.hotTools.length > 0) {
-      hotTools.value = mapHotToolsToRecommendTools(siteConfig.hotTools, siteConfig.toolCategories).slice(0, 8)
+      hotTools.value = mapHotToolsToRecommendTools(siteConfig.hotTools, siteConfig.toolCategories)
       return
     }
     hotTools.value = getDefaultHotRecommendTools()
@@ -310,24 +287,9 @@ const loadHotToolsFromSiteConfig = async () => {
   }
 }
 
-/**
- * 函数说明：基于后台工具分类树刷新推荐组件中的相关推荐、新品工具和实用工具。
- */
-const refreshRecommendPanels = async () => {
-  await toolsStore.getToolCate()
-  relatedTools.value = getRelatedToolsFromCategories(toolsStore.cates, currentPath.value, 6, 2)
-  newTools.value = getNewToolsFromCategories(toolsStore.cates, 8)
-  utilityTools.value = getUtilityToolsFromCategories(toolsStore.cates, 8)
-}
-
-watch(currentPath, () => {
-  void refreshRecommendPanels()
-}, { immediate: true })
-
-onMounted(() => {
-  void loadHotToolsFromSiteConfig()
-  void refreshRecommendPanels()
-})
+// 路由变化时检查配置有效期，首挂载由 immediate 处理，避免重复加载。
+watch(currentPath, () => { void toolsStore.getToolCate() }, { immediate: true })
+onMounted(loadHotToolsFromSiteConfig)
 </script>
 
 <style scoped>

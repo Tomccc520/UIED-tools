@@ -242,6 +242,37 @@ describe('排行榜访问上报去重与失败恢复', () => {
     vi.useRealTimers()
   })
 
+  it.each([0, 1, 2, 3])('属性｜存储拒绝掩码 %i 及别名并发，只有成功确认后才开始计时', async mask => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-12-01T00:00:00Z'))
+    /** 模拟浏览器禁止读取或写入本地存储的隐私配置。 */
+    const deny = () => { throw new DOMException('denied', 'SecurityError') }
+    if (mask & 1) vi.spyOn(Storage.prototype, 'getItem').mockImplementation(deny)
+    if (mask & 2) vi.spyOn(Storage.prototype, 'setItem').mockImplementation(deny)
+    let code: unknown
+    const fetchMock = vi.spyOn(globalThis, 'fetch')
+      .mockImplementation(async () => new Response(JSON.stringify({ code, data: {} })))
+    const paths = ['/tools/ai-perler', '/tools/ai-perler/focus', '/tools/ai-perler#here']
+    /** 三条等价入口在一个事件循环内调用，必须共享一个网络请求。 */
+    const visit = () => Promise.allSettled(paths.map(path => trackVisit(path)))
+    let expected = 0
+    for (code of [500, undefined, null, true, [200], '0200', '200.0', '2e2', ' 200 ', {}]) {
+      expect((await visit()).map(r => r.status), JSON.stringify(code)).toEqual(paths.map(() => 'rejected'))
+      expect(fetchMock).toHaveBeenCalledTimes(++expected)
+    }
+    for (code of [200, '200']) {
+      expect((await visit()).every(r => r.status === 'fulfilled')).toBe(true)
+      expect(fetchMock).toHaveBeenCalledTimes(++expected)
+      const start = Date.now()
+      for (const delta of [0, 1, 599999, 600000]) {
+        vi.setSystemTime(start + delta)
+        await visit()
+        expect(fetchMock).toHaveBeenCalledTimes(expected)
+      }
+      vi.setSystemTime(start + 600001)
+    }
+  })
+
   it('首次上报失败后允许重试，成功后才进入去重窗口', async () => {
     const fetchMock = vi.spyOn(globalThis, 'fetch')
       .mockRejectedValueOnce(new TypeError('network unavailable'))

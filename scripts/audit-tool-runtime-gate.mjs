@@ -27,12 +27,16 @@ const requiredGateFiles = [
 
 const policyMergeFiles = [
   {
+    file: 'src/services/toolCatalog.ts',
+    snippets: ['createToolLookup(categories)', 'toolKey:', 'consumePoints:', 'memberFree:', 'status:', 'needLogin:', 'policyVersion:']
+  },
+  {
     file: 'src/store/modules/tools.ts',
-    snippets: ['findToolByUrl', 'toolKey:', 'consumePoints:', 'status:', 'needLogin:']
+    snippets: ['buildHotTools(', 'isExternalLink)']
   },
   {
     file: 'src/components/Common/ToolsRecommend.vue',
-    snippets: ['findToolByUrl', 'toolKey:', 'consumePoints:', 'status:', 'needLogin:']
+    snippets: ['buildHotTools(', 'isExternalLink)']
   },
   {
     file: 'src/components/Search/Search.vue',

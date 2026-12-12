@@ -45,7 +45,7 @@ const (
 var toolRankingCatalogCache = struct {
 	sync.RWMutex
 	expiresAt int64
-	items     []toolRankingCatalogItem
+	catalog   toolRankingCatalog
 }{}
 
 // IToolRankingService 函数说明：工具排行榜公共服务接口，负责埋点聚合写入与榜单读取。
@@ -290,56 +290,71 @@ func (srv *toolRankingService) loadToolRankingCatalogItems() []toolRankingCatalo
 	return items
 }
 
-// getToolRankingCatalogItems 函数说明：读取工具目录缓存，减少高频埋点时反复解析网站配置。
-func (srv *toolRankingService) getToolRankingCatalogItems() []toolRankingCatalogItem {
-	now := time.Now().Unix()
-	toolRankingCatalogCache.RLock()
-	if toolRankingCatalogCache.expiresAt > now && len(toolRankingCatalogCache.items) > 0 {
-		cached := append([]toolRankingCatalogItem(nil), toolRankingCatalogCache.items...)
-		toolRankingCatalogCache.RUnlock()
-		return cached
-	}
-	toolRankingCatalogCache.RUnlock()
-
-	toolRankingCatalogCache.Lock()
-	defer toolRankingCatalogCache.Unlock()
-	if toolRankingCatalogCache.expiresAt > now && len(toolRankingCatalogCache.items) > 0 {
-		return append([]toolRankingCatalogItem(nil), toolRankingCatalogCache.items...)
-	}
-
-	items := srv.loadToolRankingCatalogItems()
-	toolRankingCatalogCache.items = items
-	toolRankingCatalogCache.expiresAt = now + toolRankingCatalogCacheTTLSeconds
-	return append([]toolRankingCatalogItem(nil), items...)
+// toolRankingCatalog 发布后只读。更新时整体替换，旧请求可继续读取上一版，不需要复制全量目录。
+type toolRankingCatalog struct {
+	byKey  map[string]toolRankingCatalogItem
+	byPath map[string]toolRankingCatalogItem
 }
 
-// resolveToolRankingMeta 函数说明：按 toolKey/路由从工具目录中解析元信息，主数据可用时拒绝未知工具。
+// indexToolRankingCatalog 按配置顺序建索引，键和路径各自保留第一次出现的记录，空字段不参与匹配。
+func indexToolRankingCatalog(items []toolRankingCatalogItem) toolRankingCatalog {
+	if len(items) == 0 {
+		return toolRankingCatalog{}
+	}
+	index := toolRankingCatalog{
+		byKey:  make(map[string]toolRankingCatalogItem, len(items)),
+		byPath: make(map[string]toolRankingCatalogItem, len(items)),
+	}
+	for _, item := range items {
+		if _, ok := index.byKey[item.ToolKey]; !ok && item.ToolKey != "" {
+			index.byKey[item.ToolKey] = item
+		}
+		if _, ok := index.byPath[item.RoutePath]; !ok && item.RoutePath != "" {
+			index.byPath[item.RoutePath] = item
+		}
+	}
+	return index
+}
+
+// lookup 先按规范化的工具键匹配，未命中再按规范化的路由回退。
+func (index toolRankingCatalog) lookup(key, path string) (toolRankingCatalogItem, bool) {
+	if item, ok := index.byKey[key]; ok {
+		return item, true
+	}
+	item, ok := index.byPath[path]
+	return item, ok
+}
+
+// getToolRankingCatalog 返回当前只读目录快照，空目录不阻止后续请求重试。
+func (srv *toolRankingService) getToolRankingCatalog() toolRankingCatalog {
+	now := time.Now().Unix()
+	cache := &toolRankingCatalogCache
+	cache.RLock()
+	catalog, expiresAt := cache.catalog, cache.expiresAt
+	cache.RUnlock()
+	if expiresAt > now && catalog.byKey != nil {
+		return catalog
+	}
+	cache.Lock()
+	defer cache.Unlock()
+	if cache.expiresAt <= now || cache.catalog.byKey == nil {
+		cache.catalog = indexToolRankingCatalog(srv.loadToolRankingCatalogItems())
+		cache.expiresAt = now + toolRankingCatalogCacheTTLSeconds
+	}
+	return cache.catalog
+}
+
+// resolveToolRankingMeta 按工具键或路由解析元信息，主数据可用时拒绝未知工具。
 func (srv *toolRankingService) resolveToolRankingMeta(trackReq req.CommonToolRankingTrackReq) toolRankingMeta {
 	normalizedToolKey := canonicalToolRankingKey(trackReq.ToolKey)
 	normalizedRoutePath := canonicalToolRankingRoutePath(trackReq.RoutePath)
-	catalogItems := srv.getToolRankingCatalogItems()
-
-	for _, item := range catalogItems {
-		if normalizedToolKey != "" && item.ToolKey == normalizedToolKey {
-			return toolRankingMeta{
-				ToolKey:   item.ToolKey,
-				ToolTitle: item.ToolTitle,
-				ToolURL:   item.ToolURL,
-				CateTitle: item.CateTitle,
-			}
+	catalog := srv.getToolRankingCatalog()
+	if item, ok := catalog.lookup(normalizedToolKey, normalizedRoutePath); ok {
+		return toolRankingMeta{
+			ToolKey: item.ToolKey, ToolTitle: item.ToolTitle, ToolURL: item.ToolURL, CateTitle: item.CateTitle,
 		}
 	}
-	for _, item := range catalogItems {
-		if normalizedRoutePath != "" && item.RoutePath == normalizedRoutePath {
-			return toolRankingMeta{
-				ToolKey:   item.ToolKey,
-				ToolTitle: item.ToolTitle,
-				ToolURL:   item.ToolURL,
-				CateTitle: item.CateTitle,
-			}
-		}
-	}
-	if len(catalogItems) > 0 {
+	if catalog.byKey != nil {
 		return toolRankingMeta{}
 	}
 
@@ -363,55 +378,37 @@ func (srv *toolRankingService) resolveToolRankingMeta(trackReq req.CommonToolRan
 	}
 }
 
-// findToolRankingCatalogItem 函数说明：按标准键或路由查找工具主数据，支持历史子路由别名。
-func findToolRankingCatalogItem(items []toolRankingCatalogItem, toolKey string, toolURL string) (toolRankingCatalogItem, bool) {
-	normalizedKey := canonicalToolRankingKey(toolKey)
-	normalizedURL := canonicalToolRankingRoutePath(toolURL)
-	for _, item := range items {
-		if normalizedKey != "" && item.ToolKey == normalizedKey {
-			return item, true
-		}
-	}
-	for _, item := range items {
-		if normalizedURL != "" && item.RoutePath == normalizedURL {
-			return item, true
-		}
-	}
-	return toolRankingCatalogItem{}, false
-}
-
-// reconcileToolRankingListRows 函数说明：用当前工具主数据清理榜单历史脏值，并合并同一工具的子路由统计。
-func reconcileToolRankingListRows(rowList []toolRankingListRow, catalogItems []toolRankingCatalogItem) []toolRankingListRow {
-	if len(catalogItems) == 0 {
+// reconcileToolRankingListRows 用当前目录清理榜单历史脏值，并合并同一工具的子路由统计。
+func reconcileToolRankingListRows(rowList []toolRankingListRow, catalog toolRankingCatalog) []toolRankingListRow {
+	if catalog.byKey == nil {
 		return rowList
 	}
-	mergedRows := make(map[string]*toolRankingListRow)
+	size := len(rowList)
+	if len(catalog.byPath) < size {
+		size = len(catalog.byPath)
+	}
+	positions := make(map[string]int, size)
+	result := make([]toolRankingListRow, 0, size)
 	for _, row := range rowList {
-		catalogItem, matched := findToolRankingCatalogItem(catalogItems, row.ToolKey, row.ToolURL)
+		item, matched := catalog.lookup(canonicalToolRankingKey(row.ToolKey), canonicalToolRankingRoutePath(row.ToolURL))
 		if !matched {
 			continue
 		}
-		mergedRow, exists := mergedRows[catalogItem.ToolKey]
+		pos, exists := positions[item.ToolKey]
 		if !exists {
-			mergedRow = &toolRankingListRow{
-				ToolKey:   catalogItem.ToolKey,
-				ToolTitle: catalogItem.ToolTitle,
-				ToolURL:   catalogItem.ToolURL,
-				CateTitle: catalogItem.CateTitle,
-			}
-			mergedRows[catalogItem.ToolKey] = mergedRow
+			pos = len(result)
+			positions[item.ToolKey] = pos
+			result = append(result, toolRankingListRow{
+				ToolKey: item.ToolKey, ToolTitle: item.ToolTitle, ToolURL: item.ToolURL, CateTitle: item.CateTitle,
+			})
 		}
-		mergedRow.ViewCount += row.ViewCount
-		mergedRow.StartCount += row.StartCount
-		mergedRow.SuccessCount += row.SuccessCount
-		mergedRow.DownloadCount += row.DownloadCount
+		merged := &result[pos]
+		merged.ViewCount += row.ViewCount
+		merged.StartCount += row.StartCount
+		merged.SuccessCount += row.SuccessCount
+		merged.DownloadCount += row.DownloadCount
 	}
-
-	reconciledRows := make([]toolRankingListRow, 0, len(mergedRows))
-	for _, row := range mergedRows {
-		reconciledRows = append(reconciledRows, *row)
-	}
-	return reconciledRows
+	return result
 }
 
 // resolveToolRankingDateRange 函数说明：按榜单周期生成聚合时间窗口；总榜返回空范围表示不过滤日期。
@@ -588,7 +585,7 @@ WHERE tool_key <> ''`
 	if err := srv.db.Raw(querySQL, queryArgs...).Scan(&rowList).Error; err != nil {
 		return nil, err
 	}
-	rowList = reconcileToolRankingListRows(rowList, srv.getToolRankingCatalogItems())
+	rowList = reconcileToolRankingListRows(rowList, srv.getToolRankingCatalog())
 
 	return map[string]interface{}{
 		"period":    period,

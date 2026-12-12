@@ -56,3 +56,25 @@ test('清单拒绝重复、跳转注入路径及缺少独立 SEO 的页面', () 
   assert.throws(() => validatePrerenderRoutes([{ ...route, path: '/tools/../secret' }], {}), /无效/)
   assert.throws(() => validatePrerenderRoutes([route], {}), /独立 SEO/)
 })
+
+test('属性｜独立标题、描述、规范链接、社交链接与爬虫许可缺一项就不能通过', () => {
+  const edits = [
+    ['<title>' + seo.title, '<title>首页'],
+    [seo.description, '全站文案'],
+    ['href="https://uiedtool.com/tools/qrcode"', 'href="https://uiedtool.com/"'],
+    ['</head>', '<meta property="og:url" content="https://uiedtool.com/"></head>'],
+    ['</head>', '<meta name="robots" content="NoIndex,follow"></head>'],
+    ['</main>', '<h1>另一个标题</h1></main>']
+  ]
+  const accepted = []
+  for (let mask = 0; mask < 2 ** edits.length; mask++) {
+    const html = edits.reduce((text, [from, to], i) => mask & (1 << i) ? text.replace(from, to) : text, fixture())
+    try {
+      validatePrerenderHtml(html, route, seo, 'https://uiedtool.com')
+      accepted.push(mask)
+    } catch (error) {
+      assert.match(error.message, /工具正文|工具 SEO|noindex/)
+    }
+  }
+  assert.deepEqual(accepted, [0])
+})

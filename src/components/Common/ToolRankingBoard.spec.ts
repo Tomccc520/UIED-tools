@@ -285,3 +285,26 @@ describe('ToolRankingBoard 统一榜单与入口契约', () => {
     expect(wrapper.text()).not.toContain('测试工具4')
   })
 })
+
+it('属性｜三个榜单周期的所有响应顺序和成败组合都只显示最后发起的请求', async () => {
+  const orders = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]]
+  const periods: ToolRankingPeriod[] = ['week', 'day', 'month']
+  for (const order of orders) for (let failures = 0; failures < 8; failures++) {
+    const pending = periods.map(() => pendingRanking())
+    for (const request of pending) rankingMocks.getToolRankingList.mockReturnValueOnce(request.promise)
+    const wrapper = mountBoard({ errorText: '本次请求失败' })
+    await wrapper.setProps({ period: periods[1] })
+    await wrapper.setProps({ period: periods[2] })
+    let settled = false
+    for (const i of order) {
+      if (failures & (1 << i)) pending[i].reject(new Error('异常'))
+      else pending[i].resolve(rankingResult([rankingItem(i + 1)], periods[i]))
+      if (i === 2) settled = true
+      await flushPromises()
+      expect(wrapper.attributes('aria-busy')).toBe(String(!settled))
+      expect(wrapper.text()).not.toMatch(/测试工具[12]/)
+      expect(wrapper.text().includes('测试工具3')).toBe(settled && !(failures & 4))
+      expect(wrapper.text().includes('本次请求失败')).toBe(settled && Boolean(failures & 4))
+    }
+  }
+})

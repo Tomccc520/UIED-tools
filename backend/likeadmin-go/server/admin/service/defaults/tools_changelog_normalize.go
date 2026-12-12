@@ -5,6 +5,7 @@ import (
 	"html"
 	"regexp"
 	"strings"
+	"sync"
 )
 
 var toolsChangelogHTMLTagRegex = regexp.MustCompile(`(?s)<[^>]*>`)
@@ -213,38 +214,67 @@ func normalizeToolsChangelogTimeline(items []toolsChangelogTimelineItem) []tools
 	return normalized
 }
 
-/**
- * 函数说明：将更新时间线 JSON 归一化为无重复版本、功能块和描述的 JSON 字符串。
- */
-func NormalizeToolsChangelogTimelineJSON(raw string) string {
-	input := strings.TrimSpace(raw)
-	if input == "" {
-		input = toolsChangelogTimelineJSON
+// 默认记录只读。已保存的运营配置最多缓存一份输入与输出，按完整内容匹配，配置变更立即生效。
+var defaultTimeline struct {
+	sync.Once
+	items   []toolsChangelogTimelineItem
+	encoded string
+}
+
+var lastTimeline struct {
+	sync.RWMutex
+	input, output string
+}
+
+// loadDefaultTimeline 只解析一次嵌入的时间线，后续补齐旧版本时复用只读条目。
+func loadDefaultTimeline() {
+	var items []toolsChangelogTimelineItem
+	if json.Unmarshal([]byte(toolsChangelogTimelineJSON), &items) == nil {
+		defaultTimeline.items = normalizeToolsChangelogTimeline(items)
 	}
-	items := make([]toolsChangelogTimelineItem, 0)
-	if err := json.Unmarshal([]byte(input), &items); err != nil {
-		if err = json.Unmarshal([]byte(toolsChangelogTimelineJSON), &items); err != nil {
-			return "[]"
-		}
+	defaultTimeline.encoded = encodeTimeline(defaultTimeline.items)
+}
+
+// encodeTimeline 将有效记录编码为数组，避免空结果或编码失败时给前台返回 null。
+func encodeTimeline(items []toolsChangelogTimelineItem) string {
+	if len(items) == 0 {
+		return "[]"
+	}
+	encoded, err := json.Marshal(items)
+	if err != nil {
+		return "[]"
+	}
+	return string(encoded)
+}
+
+// NormalizeToolsChangelogTimelineJSON 返回去重、补齐版本的更新记录。只共享不可变字符串，不共享请求可写的映射。
+func NormalizeToolsChangelogTimelineJSON(raw string) string {
+	defaultTimeline.Do(loadDefaultTimeline)
+	input := strings.TrimSpace(raw)
+	if input == "" || input == toolsChangelogTimelineJSON {
+		return defaultTimeline.encoded
+	}
+	lastTimeline.RLock()
+	cached, hit := lastTimeline.output, lastTimeline.input == input
+	lastTimeline.RUnlock()
+	if hit {
+		return cached
+	}
+	var items []toolsChangelogTimelineItem
+	if json.Unmarshal([]byte(input), &items) != nil {
+		return defaultTimeline.encoded
 	}
 	normalized := normalizeToolsChangelogTimeline(items)
-	if len(normalized) == 0 && input != toolsChangelogTimelineJSON {
-		return NormalizeToolsChangelogTimelineJSON("")
+	if len(normalized) == 0 {
+		return defaultTimeline.encoded
 	}
 	// 已保存的旧站点配置补齐缺失发布版本，保留运营已经编辑的同版本内容。
 	releaseVersions := []string{"3.0.3", "3.0.4", "3.0.5", "3.0.6", "3.0.7"}
-	var defaultItems []toolsChangelogTimelineItem
 	for releaseIndex, version := range releaseVersions {
 		if hasChangelogVersion(normalized, version) {
 			continue
 		}
-		if defaultItems == nil {
-			if err := json.Unmarshal([]byte(toolsChangelogTimelineJSON), &defaultItems); err != nil {
-				break
-			}
-			defaultItems = normalizeToolsChangelogTimeline(defaultItems)
-		}
-		for _, item := range defaultItems {
+		for _, item := range defaultTimeline.items {
 			if item.Version != version {
 				continue
 			}
@@ -263,11 +293,19 @@ func NormalizeToolsChangelogTimelineJSON(raw string) string {
 			break
 		}
 	}
-	encoded, err := json.Marshal(normalized)
-	if err != nil {
-		return "[]"
+	result := encodeTimeline(normalized)
+	// 超大配置仍正常转换，不长期保留其内存。复制键避免切片持有无关的原始空白。
+	if len(input)+len(result) <= 2<<20 {
+		lastTimeline.Lock()
+		lastTimeline.input, lastTimeline.output = strings.Clone(input), result
+		lastTimeline.Unlock()
 	}
-	return string(encoded)
+	return result
+}
+
+// PublicToolsChangelogTimelineJSON 为每个公共响应复制一份已校验的 JSON 数组，省去再次解码和重编码，保留扩展数值。
+func PublicToolsChangelogTimelineJSON(raw string) json.RawMessage {
+	return json.RawMessage(NormalizeToolsChangelogTimelineJSON(raw))
 }
 
 /**

@@ -5,10 +5,11 @@
  * @createDate 2026-03-31
  */
 
-import { onMounted, onUnmounted } from 'vue'
+import { onMounted, onUnmounted, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { normalizeRuntimeToolKey, useToolConsume } from '@/composables/useToolConsume'
 import { getSitePublicConfig } from '@/services/siteConfig'
+import { deriveToolKey, toolEntryKey as normalizeRouteMatchKey, toolEntryPath as normalizeRoutePath } from '../utils/toolEntry.mjs'
 import {
   TOOL_CONSUME_GUARD_ACTION_KEYWORDS,
   TOOL_CONSUME_GUARD_FALSE_POSITIVE_WHITELIST,
@@ -16,7 +17,6 @@ import {
   TOOL_CONSUME_MANUAL_ROUTE_PATHS
 } from '@/config/toolConsumeGuard'
 
-const AUTO_GUARD_SKIP_ATTR = 'data-tool-consume-guard-skip'
 const MANUAL_GUARD_SKIP_SELECTOR = '[data-skip-tool-consume="1"]'
 const ACTION_TRIGGER_SELECTOR = 'button, a, [role="button"], .el-button'
 const ROUTE_TOOL_KEY_CACHE_TTL_MS = 5 * 60 * 1000
@@ -80,57 +80,6 @@ const resolveActionText = (target: HTMLElement): string => {
 }
 
 /**
- * 函数说明：标准化路由路径（去除 query/hash/尾斜杠），用于手动接入路由清单比对。
- */
-const normalizeRoutePath = (path: string): string => {
-  const cleaned = String(path || '')
-    .split('?')[0]
-    .split('#')[0]
-    .trim()
-  if (!cleaned) {
-    return ''
-  }
-  if (cleaned === '/') {
-    return '/'
-  }
-  return cleaned.replace(/\/+$/g, '')
-}
-
-/**
- * 函数说明：标准化完整工具路由匹配键，保留 query 用于区分同一路径下的细分工具。
- */
-const normalizeRouteMatchKey = (path: string): string => {
-  const rawValue = String(path || '').trim().split('#')[0]
-  if (!rawValue) {
-    return ''
-  }
-  const [rawPath, rawQuery = ''] = rawValue.split('?')
-  const normalizedPath = rawPath === '/' ? '/' : rawPath.replace(/\/+$/g, '')
-  const query = rawQuery.trim()
-  return query ? `${normalizedPath}?${query}` : normalizedPath
-}
-
-/**
- * 函数说明：从完整工具路由生成 toolKey，保留 query 并归并历史别名，便于积分扣减统计归类。
- */
-const deriveToolKeyByPath = (path: string): string => {
-  const [rawPath, rawQuery = ''] = normalizeRouteMatchKey(path).split('?')
-  const routeKey = rawPath
-    .replace(/^\/tools\//, '')
-    .replace(/^\/+|\/+$/g, '')
-    .replace(/[\/_]+/g, '-')
-  const queryKey = Array.from(new URLSearchParams(rawQuery).entries())
-    .map(([key, value]) => `${key}-${value}`)
-    .join('-')
-  const key = [routeKey, queryKey]
-    .filter(Boolean)
-    .join('-')
-    .replace(/[^a-z0-9]+/gi, '-')
-    .replace(/^-+|-+$/g, '')
-  return normalizeRuntimeToolKey(key) || 'tools-home'
-}
-
-/**
  * 函数说明：构建“路由路径 => toolKey”映射缓存，优先读取后台工具主数据里的显式 toolKey。
  */
 const buildRouteToolKeyCache = async () => {
@@ -188,7 +137,7 @@ const resolveToolKeyByPath = async (path: string): Promise<string> => {
   if (mappedToolKey) {
     return mappedToolKey
   }
-  return deriveToolKeyByPath(path)
+  return deriveToolKey(path) || 'tools-home'
 }
 
 /**
@@ -298,13 +247,17 @@ const shouldGuardAction = (target: HTMLElement, actionText: string): boolean => 
 export const useGlobalToolConsumeGuard = () => {
   const route = useRoute()
   const { ensureToolConsume } = useToolConsume()
-  let isHandling = false
+  let pending: symbol | null = null
+  let replay: MouseEvent | null = null
+
+  // 同一组件可被新路由复用。即使立即切回原地址，也不能复活上一轮操作。
+  watch(() => route.fullPath, () => { pending = null }, { flush: 'sync' })
 
   /**
    * 函数说明：全局点击捕获器，在工具页识别高价值动作并先执行登录/积分校验。
    */
   const handleClickCapture = async (event: MouseEvent) => {
-    if (isHandling) {
+    if (event === replay) {
       return
     }
     if (!String(route.path || '').startsWith('/tools/')) {
@@ -315,15 +268,12 @@ export const useGlobalToolConsumeGuard = () => {
     }
 
     const eventTarget = event.target
-    if (!(eventTarget instanceof HTMLElement)) {
+    if (!(eventTarget instanceof Element)) {
       return
     }
 
-    const trigger = eventTarget.closest(ACTION_TRIGGER_SELECTOR) as HTMLElement | null
-    if (!trigger) {
-      return
-    }
-    if (trigger.getAttribute(AUTO_GUARD_SKIP_ATTR) === '1') {
+    const trigger = eventTarget.closest(ACTION_TRIGGER_SELECTOR)
+    if (!(trigger instanceof HTMLElement)) {
       return
     }
     if (trigger.closest(MANUAL_GUARD_SKIP_SELECTOR)) {
@@ -338,32 +288,35 @@ export const useGlobalToolConsumeGuard = () => {
     event.preventDefault()
     event.stopPropagation()
     event.stopImmediatePropagation()
-    isHandling = true
+    // 先拦截后合并连续点击，取消、返回等普通操作仍能使用。
+    if (pending) return
+    const ticket = Symbol()
+    pending = ticket
+    const path = route.fullPath
+    /** 同一页面、按钮与动作都有效时，才允许提交扣分请求或执行已获准的点击。 */
+    const isActionCurrent = () => pending === ticket && path === route.fullPath && trigger.isConnected &&
+      isActionElementEnabled(trigger) && resolveActionText(trigger) === actionText
 
     try {
+      const toolKey = await resolveToolKeyByPath(path)
+      if (!isActionCurrent()) return
       const allow = await ensureToolConsume({
-        toolKey: await resolveToolKeyByPath(route.fullPath),
+        toolKey,
+        isActionCurrent,
         action: resolveActionCode(actionText),
-        routePath: route.fullPath,
-        redirectPath: route.fullPath,
+        routePath: path,
+        redirectPath: path,
         loginWarningText: '请先登录后再继续当前工具操作',
         showConsumeSuccessToast: true
       })
-      if (!allow) {
-        return
-      }
+      if (!allow || !isActionCurrent()) return
 
-      trigger.setAttribute(AUTO_GUARD_SKIP_ATTR, '1')
-      trigger.dispatchEvent(new MouseEvent('click', {
-        bubbles: true,
-        cancelable: true,
-        view: window
-      }))
-      window.setTimeout(() => {
-        trigger.removeAttribute(AUTO_GUARD_SKIP_ATTR)
-      }, 0)
+      // 仅放行这一条已获准的事件，不在按钮上留下可供其他点击共用的跳过标记。
+      replay = new MouseEvent('click', { bubbles: true, cancelable: true, view: event.view })
+      trigger.dispatchEvent(replay)
     } finally {
-      isHandling = false
+      replay = null
+      if (pending === ticket) pending = null
     }
   }
 
@@ -372,6 +325,7 @@ export const useGlobalToolConsumeGuard = () => {
   })
 
   onUnmounted(() => {
+    pending = null
     document.removeEventListener('click', handleClickCapture, true)
   })
 }

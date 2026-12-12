@@ -1505,7 +1505,7 @@ onBeforeRouteLeave((to, from, next) => {
                   </el-radio-group>
                   <p class="mb-3 text-xs leading-5">{{ settings.serverSpeed === 'fast' ? '优先节省处理时间，文件可能略大。' : '沿用原标准编码，处理更慢，文件可能更小。' }}</p>
                   <div class="video-server-specs__list">
-                    <span>H.264 MP4 · CRF {{ serverConfig?.crf || 26 }}</span>
+                    <span>H.264 MP4 · CRF {{ serverConfig?.crf ?? 26 }}</span>
                     <span>最长边 1920 · 最高 30fps</span>
                     <span>AAC 128K · Fast Start</span>
                   </div>

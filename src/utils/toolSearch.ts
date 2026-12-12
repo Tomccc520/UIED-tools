@@ -32,96 +32,44 @@ const normalizeText = (value: string): string => {
     .trim()
 }
 
-/**
- * 函数说明：拆分并扩展搜索词，兼容中英文别名和常见同义表达。
- * @param query 用户输入
- * @returns 去重后的搜索词集合
- */
-const buildSearchTokens = (query: string): string[] => {
-  const normalizedQuery = normalizeText(query)
-  const tokenSet = new Set(
-    String(query || '')
-      .toLowerCase()
-      .split(/[\s,，。.!！？;；、/\\|_-]+/)
-      .map(token => normalizeText(token))
-      .filter(Boolean)
-  )
+/** 已归一化的同义词组只需准备一次。 */
+const concepts = SEARCH_SYNONYM_GROUPS.map(group => group.map(normalizeText))
 
-  if (normalizedQuery) {
-    tokenSet.add(normalizedQuery)
-  }
-
-  SEARCH_SYNONYM_GROUPS.forEach((group) => {
-    const normalizedGroup = group.map(item => normalizeText(item))
-    if (normalizedGroup.some(item => normalizedQuery.includes(item) || tokenSet.has(item))) {
-      normalizedGroup.forEach(item => tokenSet.add(item))
+/** 切分输入、补充同义词并提取需要同时命中的概念，仅对查询本身执行一次。 */
+function parseQuery(raw: string) {
+  const query = normalizeText(raw)
+  const tokens = new Set(String(raw || '').toLowerCase().split(/[\s,，。.!！？;；、/\\|_-]+/).map(normalizeText))
+  tokens.add(query)
+  const required: string[][] = []
+  for (const group of concepts) {
+    const detected = group.some(term => query.includes(term))
+    if (detected) required.push(group)
+    if (detected || group.some(term => tokens.has(term))) {
+      for (const term of group) tokens.add(term)
     }
-  })
-
-  return Array.from(tokenSet)
+  }
+  return { query, required, tokens: [...tokens].filter(token => token.length >= 2) }
 }
 
-/**
- * 函数说明：判断工具是否满足查询中已识别出的全部搜索概念。
- * @description 多概念查询采用同时满足策略，例如“图片压缩”不会混入仅命中“压缩”的视频工具。
- * @param tool 工具数据
- * @param query 用户输入
- * @returns 是否满足搜索意图
- */
-const matchesSearchIntent = (tool: Tool, query: string): boolean => {
-  const normalizedQuery = normalizeText(query)
-  const searchableText = normalizeText([
-    tool.title,
-    tool.desc,
-    tool.cate,
-    ...(tool.tags || []),
-    tool.toolKey,
-    tool.seoTitle,
-    tool.seoKeywords,
-    tool.seoDescription
-  ].filter(Boolean).join(' '))
+/** 去掉链接的锚点与查询参数，沿用搜索建议按主路径去重的约定。 */
+const normalizeToolUrl = (url: string) => (url || '').split(/[?#]/, 1)[0].trim()
 
-  const detectedConceptGroups = SEARCH_SYNONYM_GROUPS
-    .map(group => group.map(item => normalizeText(item)))
-    .filter(group => group.some(item => normalizedQuery.includes(item)))
-
-  return detectedConceptGroups.every(group => group.some(item => searchableText.includes(item)))
+/** 生成只属于本次目录快照的检索字段，不在全局缓存查询或可变工具。 */
+function indexTool(tool: Tool) {
+  const title = normalizeText(tool.title)
+  const desc = normalizeText(tool.desc)
+  const cate = normalizeText(tool.cate)
+  const tags = (tool.tags || []).map(normalizeText).filter(Boolean)
+  const metadata = normalizeText([tool.toolKey, tool.seoTitle, tool.seoKeywords, tool.seoDescription].filter(Boolean).join(' '))
+  return { tool, title, desc, cate, tags, metadata, text: title + desc + cate + tags.join('') + metadata }
 }
 
-/**
- * 标准化工具链接
- * @description 去除 hash 与 query，确保建议去重稳定
- * @param url 工具链接
- * @returns 标准化后的链接
- */
-const normalizeToolUrl = (url: string): string => {
-  return (url || '').split('#')[0].split('?')[0]
-}
-
-/**
- * 对单个工具进行相关性评分
- * @description 按标题、描述、标签、分类多维度加权，输出可排序分数
- * @param tool 工具数据
- * @param query 归一化后的查询词
- * @param tokens 查询词切分结果
- * @returns 分值，越高表示越相关
- */
-const scoreTool = (tool: Tool, query: string, tokens: string[]): number => {
-  if (!query) return 0
-
-  const title = normalizeText(tool.title || '')
-  const desc = normalizeText(tool.desc || '')
-  const cate = normalizeText(tool.cate || '')
-  const tags = (tool.tags || []).map(tag => normalizeText(tag)).filter(Boolean)
-  const metadata = normalizeText([
-    tool.toolKey,
-    tool.seoTitle,
-    tool.seoKeywords,
-    tool.seoDescription
-  ].filter(Boolean).join(' '))
-
+/** 对同一份工具快照按字段加权评分。新品仅作加分，不能单独产生匹配。 */
+function scoreTool(item: ReturnType<typeof indexTool>, input: ReturnType<typeof parseQuery>) {
+  const { tool, title, desc, cate, tags, metadata, text } = item
+  const { query, tokens, required } = input
+  for (const group of required) if (!group.some(term => text.includes(term))) return 0
   let score = 0
-
   if (title === query) score += 140
   if (title.startsWith(query)) score += 90
   if (title.includes(query)) score += 70
@@ -129,60 +77,37 @@ const scoreTool = (tool: Tool, query: string, tokens: string[]): number => {
   if (cate.includes(query)) score += 24
   if (tags.some(tag => tag.includes(query))) score += 40
   if (metadata.includes(query)) score += 28
-
   for (const token of tokens) {
-    if (token.length < 2) continue
     if (title.includes(token)) score += 24
     if (desc.includes(token)) score += 14
     if (cate.includes(token)) score += 12
     if (tags.some(tag => tag.includes(token))) score += 18
     if (metadata.includes(token)) score += 10
   }
-
-  if (tool.isNew) score += 2
-  if (Number(tool.status) === 0) score -= 8
-  return score
+  return score ? score + (tool.isNew ? 2 : 0) - (Number(tool.status) === 0 ? 8 : 0) : 0
 }
 
-/**
- * 执行本地工具检索
- * @description 使用多维评分对工具列表排序，返回相关性最高的候选集
- * @param tools 工具列表
- * @param query 用户输入
- * @param limit 返回数量上限
- * @returns 匹配后的工具列表
- */
-export const searchToolsByQuery = (tools: Tool[], query: string, limit: number = 12): Tool[] => {
-  const normalizedQuery = normalizeText(query)
-  if (!normalizedQuery || !Array.isArray(tools) || tools.length === 0) {
-    return []
+/** 创建可重复查询的目录索引；工具内容或顺序变化时需重新创建。 */
+export function createToolSearch(tools: Tool[]) {
+  const index = tools.map(indexTool)
+  /** 按分数、标题长度和原顺序返回不超过指定数量的唯一候选。 */
+  return (query: string, limit = 12): Tool[] => {
+    if (!query || !(limit >= 1)) return []
+    const input = parseQuery(query)
+    if (!input.query) return []
+    const hits: { tool: Tool; score: number }[] = []
+    for (const item of index) {
+      const score = scoreTool(item, input)
+      if (score > 0) hits.push({ tool: item.tool, score })
+    }
+    hits.sort((a, b) => b.score - a.score || (a.tool.title || '').length - (b.tool.title || '').length)
+    return mergeToolSuggestions([hits.map(hit => hit.tool)], limit)
   }
-
-  const tokens = buildSearchTokens(query)
-
-  const scoredTools = tools
-    .map(tool => ({
-      tool,
-      score: scoreTool(tool, normalizedQuery, tokens)
-    }))
-    .filter(item => item.score > 0 && matchesSearchIntent(item.tool, query))
-    .sort((a, b) => {
-      if (b.score !== a.score) return b.score - a.score
-      return (a.tool.title || '').length - (b.tool.title || '').length
-    })
-
-  const seenUrls = new Set<string>()
-  const matchedTools: Tool[] = []
-  for (const item of scoredTools) {
-    const normalizedUrl = normalizeToolUrl(item.tool.url)
-    if (seenUrls.has(normalizedUrl)) continue
-    seenUrls.add(normalizedUrl)
-    matchedTools.push(item.tool)
-    if (matchedTools.length >= limit) break
-  }
-
-  return matchedTools
 }
+
+/** 单次搜索入口使用当前字段即时生成索引，避免调用方原地编辑后读取旧值。 */
+export const searchToolsByQuery = (tools: Tool[], query: string, limit = 12): Tool[] =>
+  Array.isArray(tools) && query?.trim() ? createToolSearch(tools)(query, limit) : []
 
 /**
  * 组装 AI 搜索上下文
@@ -208,6 +133,8 @@ export const buildToolsPromptContext = (tools: Tool[]): string => {
  * @returns 去重后的工具建议
  */
 export const mergeToolSuggestions = (sourceLists: Tool[][], limit: number = 5): Tool[] => {
+  const count = Math.floor(limit)
+  if (!(count > 0)) return []
   const merged: Tool[] = []
   const seenUrls = new Set<string>()
 
@@ -217,7 +144,7 @@ export const mergeToolSuggestions = (sourceLists: Tool[][], limit: number = 5): 
       if (!normalizedUrl || seenUrls.has(normalizedUrl)) continue
       seenUrls.add(normalizedUrl)
       merged.push(tool)
-      if (merged.length >= limit) {
+      if (merged.length >= count) {
         return merged
       }
     }

@@ -9,7 +9,8 @@
 
 import type { RouteLocationNormalizedLoaded, RouteLocationNormalized } from 'vue-router'
 import type { SitePublicConfig, SiteSeoPageItem } from '@/services/siteConfig'
-import type { Tool, ToolCategory, ToolSubCategory } from '@/types/tools'
+import type { Tool } from '@/types/tools'
+import { createToolLookup, toolEntryKey as normalizeSeoPath } from './toolCatalog'
 import { getDefaultSitePublicConfig, getSitePublicConfig, normalizeToolSeoTitle } from '@/services/siteConfig'
 import { getToolsCate } from '@/components/Tools/tools'
 import toolSeoOverrides from '@/config/tool-seo-overrides.json'
@@ -34,96 +35,48 @@ interface LocalToolSeo {
 }
 
 let seoRequestSerial = 0
-const defaultPageSeo = getDefaultSitePublicConfig().seoPages
-
-/**
- * 函数说明：统一规范路由路径，去掉 hash 与末尾斜杠，便于匹配后台 SEO 配置。
- */
-const normalizeSeoPath = (input: string): string => {
-  const value = String(input || '').trim()
-  if (!value) {
-    return ''
-  }
-  const hashlessValue = value.split('#')[0].trim()
-  if (!hashlessValue) {
-    return ''
-  }
-  const [pathValue, queryValue = ''] = hashlessValue.split('?')
-  const normalizedPath = pathValue !== '/' ? pathValue.replace(/\/+$/, '') : '/'
-  return queryValue ? `${normalizedPath}?${queryValue}` : normalizedPath
-}
+// SEO 仅读取默认配置，共用此快照，避免每次导航都复制一次更新记录。
+const defaultSeoConfig = getDefaultSitePublicConfig()
 
 /**
  * 函数说明：生成当前路由的候选匹配键，优先匹配完整路径，再回退到纯 path。
  */
 const buildRouteMatchCandidates = (route: RouteLike): string[] => {
-  const candidateList = [
-    normalizeSeoPath(route.fullPath || ''),
-    normalizeSeoPath(route.path || '')
-  ].filter(Boolean)
-
-  return [...new Set(candidateList)]
+  const path = normalizeSeoPath(route.path || '')
+  const full = route.fullPath === route.path ? path : normalizeSeoPath(route.fullPath || '')
+  return full && path && full !== path ? [full, path] : [full || path].filter(Boolean)
 }
 
-/**
- * 函数说明：扁平化工具分类树，便于按路由路径快速查找工具基础信息和 SEO 信息。
- */
-const flattenToolCategories = (categories: ToolCategory[]): Tool[] => {
-  const toolList: Tool[] = []
-  categories.forEach((category: ToolCategory) => {
-    category.list.forEach((subCategory: ToolSubCategory) => {
-      subCategory.list.forEach((tool: Tool) => {
-        toolList.push(tool)
-      })
-    })
-  })
-  return toolList
-}
-
-/**
- * 函数说明：按当前路由匹配后台工具配置，优先命中完整 fullPath，兼容 query 版工具入口。
- */
-const findToolSeoSource = (siteConfig: SitePublicConfig, route: RouteLike): Tool | null => {
-  const candidateList = buildRouteMatchCandidates(route)
-  if (!candidateList.length || !siteConfig.toolCategories.length) {
-    return null
-  }
-
-  const flatTools = flattenToolCategories(siteConfig.toolCategories)
-  for (const candidate of candidateList) {
-    const tool = flatTools.find((item) => normalizeSeoPath(item.url) === candidate)
+/** 严格按完整入口、无参入口的顺序获取文案，避免同路径下另一个模式的标题覆盖当前页面。 */
+const matchToolSeo = (lookup: ReturnType<typeof createToolLookup>, candidates: string[]): Tool | null => {
+  for (const candidate of candidates) {
+    const tool = lookup(candidate, 'exact')
     if (tool) return tool
   }
   return null
 }
 
-let localToolList: Tool[] | null = null
+let localToolLookup: ReturnType<typeof createToolLookup> | undefined
 
 /** 函数说明：从本地工具注册表读取页面专属文案，接口不可用或目录为空时仍保留当前工具身份。 */
-const findLocalToolSeo = (route: RouteLike): LocalToolSeo | null => {
+const findLocalToolSeo = (route: RouteLike, candidates: string[]): LocalToolSeo | null => {
   const path = normalizeSeoPath(route.path || '').split('?')[0]
   const override = (toolSeoOverrides as Record<string, Omit<LocalToolSeo, 'url' | 'keywords'> & { keywords?: string }>)[path]
   if (override) return { keywords: override.title, ...override, url: path }
-  if (!localToolList) localToolList = flattenToolCategories(getToolsCate())
-  for (const candidate of buildRouteMatchCandidates(route)) {
-    const tool = localToolList.find((item) => normalizeSeoPath(item.url) === candidate)
-    if (tool) {
-      return {
-        title: tool.title,
-        description: tool.desc,
-        keywords: [tool.title, tool.cate, '在线工具'].filter(Boolean).join(','),
-        url: tool.url
-      }
-    }
-  }
-  return null
+  localToolLookup ??= createToolLookup(getToolsCate())
+  const tool = matchToolSeo(localToolLookup, candidates)
+  return tool ? {
+    title: tool.title,
+    description: tool.desc,
+    keywords: [tool.title, tool.cate, '在线工具'].filter(Boolean).join(','),
+    url: tool.url
+  } : null
 }
 
 /**
  * 函数说明：按当前路由匹配后台页面 SEO 配置，适用于首页、更新页、登录页等非工具页。
  */
-const findPageSeoSource = (pages: SiteSeoPageItem[], route: RouteLike): SiteSeoPageItem | null => {
-  const candidateList = buildRouteMatchCandidates(route)
+const findPageSeoSource = (pages: SiteSeoPageItem[], candidateList: string[]): SiteSeoPageItem | null => {
   if (!candidateList.length || !pages.length) {
     return null
   }
@@ -154,15 +107,18 @@ const normalizeSeoComparison = (value: unknown): string => String(value || '')
   .toLowerCase()
   .replace(/[\s\p{P}\p{S}]/gu, '')
 
-/** 函数说明：工具详情仅接受独立文案，拒绝全站默认值和常见历史通用标题；非工具页保留原有配置规则。 */
-const pickToolSpecificText = (siteConfig: SitePublicConfig, ...values: unknown[]): string => {
-  const siteWideValues = [
-    siteConfig.webName,
-    siteConfig.seoDefaultTitle,
-    siteConfig.seoDefaultDescription,
-    import.meta.env.VITE_APP_TITLE,
-    import.meta.env.VITE_APP_DESC
-  ].map(normalizeSeoComparison).filter(Boolean)
+/** 预先整理站点通用文案的比较键，供工具页排除重复内容。 */
+const collectSiteTexts = (siteConfig: SitePublicConfig) => [
+  siteConfig.webName,
+  siteConfig.seoDefaultTitle,
+  siteConfig.seoDefaultDescription,
+  import.meta.env.VITE_APP_TITLE,
+  import.meta.env.VITE_APP_DESC
+].map(normalizeSeoComparison).filter(Boolean)
+const defaultSiteTexts = collectSiteTexts(defaultSeoConfig)
+
+/** 从候选文案中选择首个独立的工具标题或描述，默认文案比较键由标题与描述共享。 */
+const pickToolSpecificText = (siteWideValues: string[], ...values: unknown[]): string => {
   for (const value of values) {
     const text = pickFirstText(value)
     const comparable = normalizeSeoComparison(text)
@@ -174,8 +130,7 @@ const pickToolSpecificText = (siteConfig: SitePublicConfig, ...values: unknown[]
 }
 
 /** 函数说明：移除统计查询参数；仅目录明确声明且与当前入口匹配的业务查询才进入规范链接。 */
-const resolveCanonicalPath = (route: RouteLike, declaredPaths: unknown[]): string => {
-  const candidates = buildRouteMatchCandidates(route)
+const resolveCanonicalPath = (route: RouteLike, candidates: string[], declaredPaths: unknown[]): string => {
   for (const declaredPath of declaredPaths) {
     const normalized = normalizeSeoPath(String(declaredPath || ''))
     if (normalized.includes('?') && candidates.includes(normalized)) return normalized
@@ -206,14 +161,16 @@ const buildDocumentTitle = (rawTitle: string, webName: string): string => {
  */
 const resolveRouteSeoPayload = (route: RouteLike, siteConfig: SitePublicConfig): ResolvedSeoPayload => {
   const routeMeta = route.meta || {}
-  const toolSource = findToolSeoSource(siteConfig, route)
-  const pageSource = findPageSeoSource(siteConfig.seoPages, route)
-  const defaultPage = findPageSeoSource(defaultPageSeo, route)
-  const localSource = findLocalToolSeo(route)
+  const candidates = buildRouteMatchCandidates(route)
+  const toolSource = siteConfig.toolCategories.length ? matchToolSeo(createToolLookup(siteConfig.toolCategories), candidates) : null
+  const defaultPage = findPageSeoSource(defaultSeoConfig.seoPages, candidates)
+  const pageSource = siteConfig.seoPages === defaultSeoConfig.seoPages ? defaultPage : findPageSeoSource(siteConfig.seoPages, candidates)
+  const localSource = findLocalToolSeo(route, candidates)
   const isToolPage = String(route.path || '').startsWith('/tools/')
+  const siteTexts = siteConfig === defaultSeoConfig || !isToolPage ? defaultSiteTexts : collectSiteTexts(siteConfig)
   const webName = siteConfig.webName || import.meta.env.VITE_APP_TITLE || 'UIED Tools'
   const fallbackTitle = isToolPage ? pickToolSpecificText(
-    siteConfig,
+    siteTexts,
     pageSource?.title,
     toolSource?.seoTitle,
     routeMeta.title,
@@ -238,7 +195,7 @@ const resolveRouteSeoPayload = (route: RouteLike, siteConfig: SitePublicConfig):
     siteConfig.seoDefaultKeywords
   )
   const fallbackDescription = isToolPage ? pickToolSpecificText(
-    siteConfig,
+    siteTexts,
     toolSource?.seoDescription,
     pageSource?.description,
     routeMeta.description,
@@ -273,7 +230,7 @@ const resolveRouteSeoPayload = (route: RouteLike, siteConfig: SitePublicConfig):
     image: fallbackImage,
     geoSummary,
     geoQuestions,
-    canonicalPath: resolveCanonicalPath(route, [pageSource?.path, toolSource?.url, localSource?.url])
+    canonicalPath: resolveCanonicalPath(route, candidates, [pageSource?.path, toolSource?.url, localSource?.url])
   }
 }
 
@@ -296,7 +253,7 @@ const upsertMetaTag = (selector: string, attrName: string, attrValue: string): v
 }
 
 /** 函数说明：生成当前路由的元数据与结构化数据，供构建和浏览器共用。 */
-export const getRouteSeoDocument = (route: RouteLike, origin: string, siteConfig = getDefaultSitePublicConfig()) => {
+export const getRouteSeoDocument = (route: RouteLike, origin: string, siteConfig = defaultSeoConfig) => {
   const seo = resolveRouteSeoPayload(route, siteConfig)
   const siteUrl = origin.replace(/\/+$/, '')
   const canonical = new URL(seo.canonicalPath, siteUrl + '/').href
@@ -387,7 +344,7 @@ export const applyRouteSeoFallback = (route: RouteLike): void => {
   if (typeof document === 'undefined') {
     return
   }
-  applyResolvedSeoToDocument(route, getDefaultSitePublicConfig())
+  applyResolvedSeoToDocument(route, defaultSeoConfig)
 }
 
 /**
@@ -398,7 +355,7 @@ export const applyRouteSeo = async (route: RouteLike): Promise<void> => {
     return
   }
   const requestSerial = ++seoRequestSerial
-  applyResolvedSeoToDocument(route, getDefaultSitePublicConfig())
+  applyResolvedSeoToDocument(route, defaultSeoConfig)
   let siteConfig: SitePublicConfig
   try {
     siteConfig = await getSitePublicConfig()

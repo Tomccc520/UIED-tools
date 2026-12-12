@@ -27,10 +27,12 @@ import {
 import { trackToolRankingEvent } from '@/services/toolRanking'
 import type { Tool, ToolCategory } from '@/types/tools'
 
-const TOOL_KEY_ALIAS_MAP: Record<string, string> = {
-  'ai-work-summary-type-annual': 'ai-work-summary-annual',
-  'video-convert': 'video-format-convert'
-}
+import {
+  deriveToolKey as deriveToolKeyByUrl, normalizeToolKey as normalizeRuntimeToolKey,
+  toolEntryKey as normalizeToolRouteMatchKey, toolEntryPath as normalizeToolRoutePath
+} from '../utils/toolEntry.mjs'
+
+export { normalizeRuntimeToolKey }
 
 export type ToolConsumeMode = 'consume' | 'check-login'
 
@@ -44,6 +46,8 @@ export interface ToolConsumeOptions {
   redirectPath?: string
   showConsumeSuccessToast?: boolean
   insufficientPointsRedirect?: string
+  /** 异步读取策略后确认原操作仍有效，防止页面切换后才提交扣分。 */
+  isActionCurrent?: () => boolean
   skipConsumeWhen?: (profile: FrontendUserProfile | null) => boolean | Promise<boolean>
   /** 仅在消费 API 返回有效回执后通知调用方，免费放行和登录校验不产生消费回执。 */
   onConsumed?: (result: FrontendUserPointsConsumeResult) => void
@@ -58,68 +62,6 @@ export interface RuntimeToolConsumePolicy {
   needLogin: boolean
   ruleMatched: boolean
   source: 'login-rule' | 'tool-catalog'
-}
-
-/**
- * 函数说明：标准化 toolKey，统一小写并去除首尾空格。
- */
-const normalizeToolKeyText = (value: unknown): string => {
-  return String(value || '').trim().toLowerCase()
-}
-
-/**
- * 函数说明：将历史推导 toolKey 归并到当前商业策略主数据 key，避免后台未显式配置时策略失配。
- */
-export const normalizeRuntimeToolKey = (value: unknown): string => {
-  const normalizedKey = normalizeToolKeyText(value)
-  return TOOL_KEY_ALIAS_MAP[normalizedKey] || normalizedKey
-}
-
-/**
- * 函数说明：标准化工具路径，统一去除 query/hash 与尾部斜杠，便于按路由匹配工具策略。
- */
-const normalizeToolRoutePath = (value: unknown): string => {
-  const rawPath = String(value || '')
-    .trim()
-    .split('?')[0]
-    .split('#')[0]
-  if (!rawPath) {
-    return ''
-  }
-  if (rawPath === '/') {
-    return '/'
-  }
-  return rawPath.replace(/\/+$/g, '')
-}
-
-/**
- * 函数说明：标准化工具完整匹配键，保留 query 用于区分同一路由下的细分工具。
- */
-const normalizeToolRouteMatchKey = (value: unknown): string => {
-  const rawValue = String(value || '').trim().split('#')[0]
-  if (!rawValue) {
-    return ''
-  }
-  const [rawPath, rawQuery = ''] = rawValue.split('?')
-  const normalizedPath = rawPath === '/' ? '/' : rawPath.replace(/\/+$/g, '')
-  const query = rawQuery.trim()
-  return query ? `${normalizedPath}?${query}` : normalizedPath
-}
-
-/**
- * 函数说明：根据工具链接推导 toolKey（作为后台未显式配置 toolKey 的兜底），保留 query 避免细分工具混用策略。
- */
-const deriveToolKeyByUrl = (url: string): string => {
-  const normalizedMatchKey = normalizeToolRouteMatchKey(url)
-  const [routePath, rawQuery = ''] = normalizedMatchKey.split('?')
-  const routeKey = routePath
-    .replace(/^\/tools\//, '')
-    .replace(/^\/+|\/+$/g, '')
-    .replace(/[\/_]+/g, '-')
-  const queryKey = Array.from(new URLSearchParams(rawQuery).entries())
-    .map(([key, value]) => `${key}-${value}`)
-    .join('-')
-  return normalizeRuntimeToolKey([routeKey, queryKey].filter(Boolean).join('-').replace(/[^a-z0-9]+/gi, '-'))
 }
 
 /**
@@ -324,9 +266,11 @@ export const useToolConsume = () => {
     try {
       siteConfig = await getRequiredSitePublicConfig()
     } catch (error) {
+      if (options.isActionCurrent && !options.isActionCurrent()) return false
       ElMessage.error(getSiteConfigErrorMessage(error))
       return false
     }
+    if (options.isActionCurrent && !options.isActionCurrent()) return false
 
     const runtimePolicy = resolveToolConsumeRuntimePolicyFromConfig(
       siteConfig,
@@ -359,6 +303,7 @@ export const useToolConsume = () => {
     if (options.skipConsumeWhen) {
       const profile = getFrontendUserProfile()
       const shouldSkip = await options.skipConsumeWhen(profile)
+      if (options.isActionCurrent && !options.isActionCurrent()) return false
       if (shouldSkip) {
         return true
       }

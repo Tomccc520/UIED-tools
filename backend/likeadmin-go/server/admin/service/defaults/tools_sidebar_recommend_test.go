@@ -89,3 +89,27 @@ func TestNormalizeToolsSidebarRecommendJSONPreservesFieldsAndOrder(t *testing.T)
 		t.Fatalf("条目顺序或扩展字段被改变：%s", result)
 	}
 }
+
+// TestSidebarLinkMatrix 验证仅迁移默认每日文章根地址，非目标文案、子路径、查询、顺序和附加字段不变。
+func TestSidebarLinkMatrix(t *testing.T) {
+	for _, scheme := range []string{"http", "https"} {
+		for _, name := range []string{"每日文章", "每日文章 ", "热榜"} {
+			for _, suffix := range []string{"", "/", "/links", "?from=home", "/#top", ".other"} {
+				link := scheme + "://hot.uied.cn" + suffix
+				want := []map[string]string{{"name": "保留", "link": link}, {"name": name, "link": link, "title": "自定义"}}
+				input, err := json.Marshal(want)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if name == "每日文章" && (suffix == "" || suffix == "/") {
+					want[1]["link"] = "https://uied.cn/"
+				}
+				result := NormalizeToolsSidebarRecommendJSON(string(input))
+				var got []map[string]string
+				if json.Unmarshal([]byte(result), &got) != nil || !reflect.DeepEqual(got, want) || NormalizeToolsSidebarRecommendJSON(result) != result {
+					t.Fatalf("入口=%s 原始链接=%s", name, link)
+				}
+			}
+		}
+	}
+}

@@ -9,11 +9,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { reactive, nextTick } from 'vue'
 import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import type { Tool, ToolCategory } from '@/types/tools'
+import { createToolLookup } from '@/services/toolCatalog'
 import DetailHeader from './DetailHeader.vue'
 
 const shared = vi.hoisted(() => ({} as {
   route: { path: string; fullPath: string }
-  store: { cates: ToolCategory[]; toolInfo: Tool | null; getToolCate: () => Promise<void> }
+  store: { lookupTool: ReturnType<typeof createToolLookup>; cates: ToolCategory[]; toolInfo: Tool | null; getToolCate: () => Promise<void> }
 }))
 vi.mock('vue-router', () => ({ useRoute: () => shared.route }))
 vi.mock('@/store/modules/tools', () => ({ useToolsStore: () => shared.store }))
@@ -31,7 +32,11 @@ const createCategories = (): ToolCategory[] => [{
 let wrapper: VueWrapper | undefined
 beforeEach(() => {
   shared.route = reactive({ path: '/tools/a', fullPath: '/tools/a' })
-  shared.store = reactive({ cates: createCategories(), toolInfo: null as Tool | null, getToolCate: vi.fn(async () => {}) })
+  shared.store = reactive({
+    cates: createCategories(), toolInfo: null as Tool | null, getToolCate: vi.fn(async () => {}),
+    /** 跟随模拟目录更新，使用实际入口索引。 */
+    get lookupTool() { return createToolLookup(this.cates) }
+  })
 })
 afterEach(() => wrapper?.unmount())
 

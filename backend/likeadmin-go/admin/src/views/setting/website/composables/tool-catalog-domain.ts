@@ -5,6 +5,14 @@
  * @createDate 2026-10-26
  */
 
+import {
+  deriveToolKey as deriveToolKeyByUrl,
+  normalizeToolKey as normalizeToolKeyText,
+  toolEntryKey as normalizeToolRouteMatchKey,
+} from "../../../../../../../../src/utils/toolEntry.mjs";
+
+export { deriveToolKeyByUrl, normalizeToolKeyText, normalizeToolRouteMatchKey };
+
 export interface ToolsCatalogToolItem {
   id?: number;
   title: string;
@@ -210,57 +218,6 @@ export const isValidLinkValue = (link: string): boolean => {
     return true;
   }
   return /^https?:\/\//i.test(value);
-};
-
-/**
- * 函数说明：标准化 toolKey 文本，统一小写并移除首尾空格。
- */
-export const normalizeToolKeyText = (value: unknown): string => {
-  const normalizedKey = String(value || "")
-    .trim()
-    .toLowerCase();
-  const aliasMap: Record<string, string> = {
-    "ai-work-summary-type-annual": "ai-work-summary-annual",
-    "video-convert": "video-format-convert",
-  };
-  return aliasMap[normalizedKey] || normalizedKey;
-};
-
-/**
- * 函数说明：标准化工具完整匹配路径，保留 query 用于区分同一路由下的细分工具。
- */
-export const normalizeToolRouteMatchKey = (toolUrl: string): string => {
-  const rawValue = String(toolUrl || "")
-    .trim()
-    .split("#")[0];
-  if (!rawValue) {
-    return "";
-  }
-  const [rawPath, rawQuery = ""] = rawValue.split("?");
-  const normalizedPath = rawPath === "/" ? "/" : rawPath.replace(/\/+$/g, "");
-  const query = rawQuery.trim();
-  return query ? `${normalizedPath}?${query}` : normalizedPath;
-};
-
-/**
- * 函数说明：根据工具链接推导 toolKey，保留 query 并归并历史别名，保持与前台运行时门禁一致。
- */
-export const deriveToolKeyByUrl = (toolUrl: string): string => {
-  const [rawPath, rawQuery = ""] =
-    normalizeToolRouteMatchKey(toolUrl).split("?");
-  const routeKey = rawPath
-    .replace(/^\/tools\//, "")
-    .replace(/^\/+|\/+$/g, "")
-    .replace(/[/_]+/g, "-");
-  const queryKey = Array.from(new URLSearchParams(rawQuery).entries())
-    .map(([key, value]) => `${key}-${value}`)
-    .join("-");
-  return normalizeToolKeyText(
-    [routeKey, queryKey]
-      .filter(Boolean)
-      .join("-")
-      .replace(/[^a-z0-9]+/gi, "-")
-  );
 };
 
 /**
@@ -748,17 +705,15 @@ export const buildAppendToolPolicyRules = (
   seedRules: ToolPolicyPreviewRow[],
   existingRules: ToolConsumeRuleItem[]
 ): ToolConsumeRuleItem[] => {
-  const existingMap = new Map<string, ToolConsumeRuleItem>();
-  existingRules.forEach((item) => {
-    existingMap.set(item.toolKey, item);
-  });
+  const seen = new Set(existingRules.map((item) => item.toolKey));
   const result: ToolConsumeRuleItem[] = existingRules.map((item) => ({
     ...item,
   }));
   seedRules.forEach((seedRule, index) => {
-    if (!seedRule.toolKey || existingMap.has(seedRule.toolKey)) {
+    if (!seedRule.toolKey || seen.has(seedRule.toolKey)) {
       return;
     }
+    seen.add(seedRule.toolKey);
     result.push({
       toolKey: seedRule.toolKey,
       name: seedRule.name || seedRule.toolKey,

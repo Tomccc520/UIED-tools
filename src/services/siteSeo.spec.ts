@@ -243,3 +243,19 @@ describe('siteSeo', () => {
     expect(document.title).toBe('JSON 数据格式校验器 - UIED-Tools')
   })
 })
+
+it('属性｜查询值含额外问号的相邻工具不得串用标题，规范地址保留已登记参数并剔除锚点', async () => {
+  const path = '/tools/example'
+  for (const suffix of ['1', '2', '中文', 'a=b']) {
+    const config = configWithTool(path + '?next=a?old', { seoTitle: '旧入口标题' })
+    const list = config.toolCategories[0].list[0].list
+    list.push({ ...list[0], id: 5, url: path + '?next=a?' + suffix, seoTitle: '新入口标题' + suffix })
+    for (const order of [list, [...list].reverse()]) {
+      config.toolCategories[0].list[0].list = order
+      vi.mocked(getSitePublicConfig).mockResolvedValue(config)
+      await applyRouteSeo(toolRoute(path, path + '/?next=a?' + suffix + '#copy'))
+      expect(currentSeo().title).toContain('新入口标题' + suffix)
+      expect(currentSeo().canonical).toBe(new URL(path + '?next=a?' + suffix, window.location.origin).href)
+    }
+  }
+})

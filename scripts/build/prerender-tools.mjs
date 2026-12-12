@@ -125,12 +125,13 @@ export const validatePrerenderHtml = (html, route, seo, canonicalOrigin) => {
     throw new Error(`工具正文尚未渲染完成：${route.path}`)
   }
   if ($('head > title').length !== 1 || $('head meta[name="description"]').length !== 1 ||
-      $('head link[rel="canonical"]').length !== 1 || !$('head > title').text().startsWith(seo.title) ||
+      $('head link[rel="canonical"]').length !== 1 || $('head meta[property="og:url"]').length !== 1 ||
+      !$('head > title').text().startsWith(seo.title) ||
       $('head meta[name="description"]').attr('content') !== seo.description ||
       $('head link[rel="canonical"]').attr('href') !== canonical || $('head meta[property="og:url"]').attr('content') !== canonical) {
     throw new Error(`工具 SEO 与路由不一致：${route.path}`)
   }
-  if (/noindex/i.test($('head meta[name="robots"]').attr('content') || '')) {
+  if ($('head meta[name="robots"]').toArray().some(tag => /noindex/i.test($(tag).attr('content') || ''))) {
     throw new Error(`可索引工具页意外包含 noindex：${route.path}`)
   }
   return { title: $('head > title').text(), description: seo.description, canonical, heading, bodyTextLength: bodyText.length }

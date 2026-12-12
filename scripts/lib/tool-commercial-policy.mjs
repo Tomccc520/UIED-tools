@@ -7,11 +7,14 @@
  * @createDate 2026-04-29
  */
 
-const TOOL_KEY_PATTERN = /[^a-z0-9]+/g
-const TOOL_KEY_ALIAS_MAP = new Map([
-  ['ai-work-summary-type-annual', 'ai-work-summary-annual'],
-  ['video-convert', 'video-format-convert']
-])
+import {
+  normalizeToolKey as normalizeCommercialPolicyToolKey,
+  toolEntryKey as normalizeToolRouteMatchKey,
+  toolEntryPath as normalizeToolRoutePath,
+  deriveToolKey
+} from '../../src/utils/toolEntry.mjs'
+
+export { normalizeCommercialPolicyToolKey, normalizeToolRouteMatchKey, normalizeToolRoutePath }
 
 export const COMMERCIAL_POLICY_VERSION = '2026-04-commercial-v1'
 
@@ -73,76 +76,9 @@ const STANDARD_ROUTE_EXACT_SET = new Set([
   '/tools/img-matting'
 ])
 
-/**
- * 函数说明：规范化工具路由匹配键，保留 query 用于区分同一路由下的细分工具。
- */
-export function normalizeToolRouteMatchKey(value) {
-  const rawValue = String(value || '').trim().split('#')[0]
-  if (!rawValue) {
-    return ''
-  }
-  const [rawPathName, rawQueryString = ''] = rawValue.split('?')
-  const normalizedPath = rawPathName === '/' ? '/' : rawPathName.replace(/\/+$/g, '')
-  const queryString = rawQueryString.trim()
-  if (!queryString) {
-    return normalizedPath
-  }
-  return `${normalizedPath}?${queryString}`
-}
-
-/**
- * 函数说明：规范化工具主路径，去除 query/hash 和尾斜杠。
- */
-export function normalizeToolRoutePath(value) {
-  const rawPath = String(value || '').trim().split('?')[0].split('#')[0]
-  if (!rawPath) {
-    return ''
-  }
-  if (rawPath === '/') {
-    return '/'
-  }
-  return rawPath.replace(/\/+$/g, '')
-}
-
-/**
- * 函数说明：把任意文本转换为适合作为 toolKey 片段的 kebab-case。
- */
-function normalizeToolKeySegment(value) {
-  return String(value || '')
-    .trim()
-    .toLowerCase()
-    .replace(TOOL_KEY_PATTERN, '-')
-    .replace(/^-+|-+$/g, '')
-}
-
-/**
- * 函数说明：将历史推导 toolKey 归并到当前商业策略主数据 key，避免同一工具产生多套策略。
- */
-export function normalizeCommercialPolicyToolKey(value) {
-  const normalizedKey = String(value || '').trim().toLowerCase()
-  return TOOL_KEY_ALIAS_MAP.get(normalizedKey) || normalizedKey
-}
-
-/**
- * 函数说明：根据工具 URL 推导稳定 toolKey，query 参数会进入 key 以避免细分工具冲突。
- */
+/** 为同步脚本保留空入口对应的默认根工具键。 */
 export function deriveToolKeyByUrl(url) {
-  const normalizedMatchKey = normalizeToolRouteMatchKey(url)
-  const [routePath, queryString = ''] = normalizedMatchKey.split('?')
-  const routeKey = normalizeToolKeySegment(
-    routePath
-      .replace(/^\/tools\//, '')
-      .replace(/^\/+|\/+$/g, '')
-      .replace(/[/_]+/g, '-')
-  )
-  if (!queryString) {
-    return normalizeCommercialPolicyToolKey(routeKey) || 'tools-home'
-  }
-  const queryKey = Array.from(new URLSearchParams(queryString).entries())
-    .map(([key, value]) => `${normalizeToolKeySegment(key)}-${normalizeToolKeySegment(value)}`)
-    .filter((item) => item !== '-')
-    .join('-')
-  return normalizeCommercialPolicyToolKey([routeKey, queryKey].filter(Boolean).join('-')) || 'tools-home'
+  return deriveToolKey(url) || 'tools-home'
 }
 
 /**
